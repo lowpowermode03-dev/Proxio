@@ -278,6 +278,30 @@ dialog .row button.primary{background:var(--ink);color:var(--bg);border-color:va
 }
 #toast.show{opacity:1;transform:translate(-50%,0)}
 
+/* ── Splash (every load) ── */
+#splash{
+  position:fixed;inset:0;z-index:200;background:var(--bg);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
+  transition:opacity .4s ease;
+}
+#splash.hide{opacity:0;pointer-events:none}
+.splash-mark{
+  width:64px;height:64px;border-radius:15px;background:var(--ink);color:var(--bg);
+  display:grid;place-items:center;font-size:34px;font-weight:700;margin-bottom:6px;
+}
+.splash-name{font-size:22px;font-weight:600;letter-spacing:.01em}
+.splash-tag{font-size:13px;color:var(--muted)}
+.splash-line{width:120px;height:2px;background:var(--hover2);border-radius:2px;overflow:hidden;margin-top:8px}
+.splash-line span{display:block;height:100%;width:40%;background:var(--ink);animation:splashSlide 1s ease-in-out infinite}
+@keyframes splashSlide{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
+
+/* ── Polish ── */
+::selection{background:var(--ink);color:var(--bg)}
+.tab{transition:background .15s,color .15s}
+.tab.active{box-shadow:inset 0 2px 0 var(--ink)}
+.tile{animation:tileIn .3s ease both}
+@keyframes tileIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
 @media (max-width:640px){
   .top{gap:6px;padding:6px 8px}
   .nav-btns .icon-btn:nth-child(3){display:none} /* home button: less chrome on small screens */

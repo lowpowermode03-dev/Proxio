@@ -34,6 +34,12 @@ before(async () => {
     } else if (req.url === '/favicon.ico') {
       res.setHeader('Content-Type', 'image/x-icon');
       res.end(Buffer.from([0x00, 0x00, 0x01, 0x00]));
+    } else if (req.url === '/gzipped') {
+      // Upstream ignores Accept-Encoding: identity and still gzips.
+      res.setHeader('Content-Type', 'text/html');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.end(zlib.gzipSync(`<!doctype html><html><head><title>Gzipped</title>
+        <link rel="stylesheet" href="/style.css"></head><body><h1>gz</h1></body></html>`));
     } else if (req.url === '/redir') {
       res.writeHead(302, { Location: '/' });
       res.end();
@@ -116,6 +122,13 @@ describe('page download', () => {
     const res = await fetch(`${base}/api/download?u=${proxyUrl(`http://127.0.0.1:${upstreamPort}/redir`).split('?u=')[1]}`);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('content-type'), 'application/zip');
+  });
+
+  it('decompresses a gzipped page before bundling', async () => {
+    const res = await fetch(`${base}/api/download?u=${proxyUrl(`http://127.0.0.1:${upstreamPort}/gzipped`).split('?u=')[1]}`);
+    assert.equal(res.status, 200);
+    const entries = unzip(Buffer.from(await res.arrayBuffer()));
+    assert.match(entries.get('index.html').toString(), /<title>Gzipped<\/title>/);
   });
 
   it('rejects non-HTML targets', async () => {

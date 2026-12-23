@@ -2,6 +2,7 @@
 
 const dns = require('node:dns').promises;
 const net = require('node:net');
+const config = require('./config');
 
 const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home', '.corp', '.intranet'];
 
@@ -24,9 +25,15 @@ function isBlockedIPv4(ip) {
   if (a === 172 && b >= 16 && b <= 31) return true; // 172.16/12 private
   if (a === 192 && b === 168) return true; // 192.168/16 private
   if (a === 192 && b === 0 && p[2] === 0) return true; // 192.0.0.0/24
+  if (a === 192 && b === 0 && p[2] === 2) return true; // 192.0.2.0/24 documentation
+  if (a === 192 && b === 31 && p[2] === 196) return true; // 192.31.196.0/24 AS112
+  if (a === 192 && b === 88 && p[2] === 99) return true; // 192.88.99.0/24 6to4 relay
+  if (a === 192 && b === 175 && p[2] === 48) return true; // 192.175.48.0/24 direct delegation
   if (a === 198 && (b === 18 || b === 19)) return true; // 198.18/15 benchmarking
+  if (a === 198 && b === 51 && p[2] === 100) return true; // 198.51.100.0/24 documentation
+  if (a === 203 && b === 0 && p[2] === 113) return true; // 203.0.113.0/24 documentation
   if (a === 100 && b >= 64 && b <= 127) return true; // 100.64/10 CGNAT
-  if (a >= 224) return true; // multicast + reserved
+  if (a >= 224) return true; // multicast + reserved (incl. 240.0.0.0/4)
   if (a === 255 && b === 255 && p[2] === 255 && p[3] === 255) return true;
   return false;
 }
@@ -51,6 +58,11 @@ function isBlockedIPv6(ip) {
   if (/^f[cd][0-9a-f]*:/.test(lower)) return true; // fc00::/7 ULA
   if (/^ff[0-9a-f]*:/.test(lower)) return true; // ff00::/8 multicast
   if (/^2001:db8:/.test(lower)) return true; // documentation
+  const hextets = lower.split(':');
+  if (hextets[0] === '2001' && (hextets[1] === '' || /^0+$/.test(hextets[1] || ''))) {
+    return true; // 2001::/32 Teredo (embeds IPv4) — compressed or expanded form
+  }
+  if (hextets[0] === '2002') return true; // 2002::/16 6to4 (embeds IPv4)
   if (/^::ffff:0:0:/.test(lower)) return true; // IPv4-translate
   return false;
 }
@@ -67,10 +79,11 @@ function isBlockedIP(ip) {
  * Rejecting on any (not just the first) address reduces DNS-rebinding risk.
  * Returns validated [{address, family}].
  */
-async function resolveAndValidate(hostname) {
+async function resolveAndValidate(hostname, { allowPrivate = false } = {}) {
   const fam = net.isIP(hostname);
   if (fam) {
-    if (!isBlockedIP(hostname)) {
+    // IP literals skip DNS entirely — they must still pass the range check.
+    if (!allowPrivate && isBlockedIP(hostname)) {
       const err = new ProxyError(`Blocked: ${hostname} is a private or reserved address.`, 403);
       throw err;
     }
@@ -83,12 +96,14 @@ async function resolveAndValidate(hostname) {
     throw new ProxyError(`Could not resolve host “${hostname}”.`, 502);
   }
   if (!addresses.length) throw new ProxyError(`Could not resolve host “${hostname}”.`, 502);
-  for (const { address } of addresses) {
-    if (isBlockedIP(address)) {
-      throw new ProxyError(
-        `Blocked: “${hostname}” resolves to a private or reserved address (${address}). Proxio refuses to fetch internal networks.`,
-        403,
-      );
+  if (!allowPrivate) {
+    for (const { address } of addresses) {
+      if (isBlockedIP(address)) {
+        throw new ProxyError(
+          `Blocked: “${hostname}” resolves to a private or reserved address (${address}). Proxio refuses to fetch internal networks.`,
+          403,
+        );
+      }
     }
   }
   return addresses;
@@ -104,7 +119,7 @@ function validatedLookup(hostname, options, callback) {
     callback = options;
     options = {};
   }
-  resolveAndValidate(hostname)
+  resolveAndValidate(hostname, { allowPrivate: config.allowPrivate })
     .then((addresses) => {
       // Node >= 20 (Happy Eyeballs) calls lookup with options.all and
       // expects an array of { address, family } instead of a single address.
@@ -133,10 +148,14 @@ function validateTargetUrl(raw, { allowPrivate = false, selfOrigin = null } = {}
     throw new ProxyError(`Host “${host}” is blocked by Proxio's SSRF protection.`, 403);
   }
   if (selfOrigin) {
-    // Prevent proxying Proxio itself (infinite /proxy loops).
+    // Prevent proxying Proxio itself (infinite /proxy loops) — the exact
+    // same origin (host + effective port). A different port on the same
+    // host is a different service (e.g. a local site on :8080 while
+    // Proxio runs on :3000) and must stay reachable.
     try {
       const self = new URL(selfOrigin);
-      if (host === self.hostname.toLowerCase() && (url.port || (url.protocol === 'https:' ? 443 : 80)) === Number(self.port || (self.protocol === 'https:' ? 443 : 80))) {
+      const effectivePort = (u) => Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+      if (host === self.hostname.toLowerCase() && effectivePort(url) === effectivePort(self)) {
         throw new ProxyError('Proxio cannot proxy itself.', 400);
       }
     } catch (e) {

@@ -46,6 +46,7 @@ try { settings = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('prox
 let privateMode = false;
 let tabSeq = 0;
 let tabs = [];
+let closedTabs = []; // stack of { url, title } for Ctrl+Shift+T
 let activeTabId = null;
 let saveTabsTimer = null;
 let dragUrl = null;
@@ -207,6 +208,8 @@ function closeTab(id) {
   if (idx < 0) return;
   const [tab] = tabs.splice(idx, 1);
   clearInterval(tab.progressTimer);
+  if (tab.url) closedTabs.push({ url: tab.url, title: tab.title });
+  if (closedTabs.length > 20) closedTabs.shift();
   tab.pane?.remove();
   if (!tabs.length) { createTab(); return; }
   // Re-render unconditionally: activateTab() only toggles classes, so
@@ -244,7 +247,9 @@ function renderTabs() {
 function scheduleSaveTabs() {
   clearTimeout(saveTabsTimer);
   saveTabsTimer = setTimeout(() => {
-    if (!settings.rememberTabs || !settings.history || privateMode) return;
+    // Tab restore is independent of history saving: users may want
+    // sessions restored without keeping a visit record.
+    if (!settings.rememberTabs || privateMode) return;
     try { localStorage.setItem('proxio.tabs', JSON.stringify(tabs.filter((t) => t.url).map((t) => ({ url: t.url, title: t.title })))); } catch {}
   }, 300);
 }
@@ -269,7 +274,13 @@ function downloadCurrentPage() {
 }
 
 /* ── Navigation ── */
-function isUrlLike(input) { return !/\s/.test(input) && /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/\S*)?$/i.test(input); }
+function isUrlLike(input) {
+  if (/\s/.test(input)) return false;
+  // localhost / IP literals (with optional port and path) are addresses,
+  // not search queries — dev servers live here.
+  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/\S*)?$/i.test(input)) return true;
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/\S*)?$/i.test(input);
+}
 function parseInput(input) {
   input = String(input || '').trim();
   if (!input) return null;
@@ -384,8 +395,8 @@ function homeHtml() {
       </label>
     </form>
     <div class="tiles" data-tiles>
-      ${visibleShortcuts().map(([name, url]) => `
-        <div class="tile" data-url="${escapeHtml(url)}" tabindex="0" role="link" draggable="true" title="${escapeHtml(name)}">
+      ${visibleShortcuts().map(([name, url], i) => `
+        <div class="tile" data-url="${escapeHtml(url)}" tabindex="0" role="link" draggable="true" title="${escapeHtml(name)}" style="animation-delay:${i * 35}ms">
           <div class="ico">${escapeHtml(name[0]?.toUpperCase() || '·')}<img src="${faviconFor(url)}" alt="" onerror="this.remove()"></div>
           <div class="name">${escapeHtml(name)}</div>
           <div class="actions">
@@ -767,6 +778,18 @@ function wireEvents() {
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') { e.preventDefault(); toggleBookmark(activeTab()); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); downloadCurrentPage(); }
     else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'n') { e.preventDefault(); togglePrivate(); }
+    else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 't') {
+      e.preventDefault();
+      const last = closedTabs.pop();
+      if (last) createTab(last.url);
+    }
+    else if ((e.ctrlKey || e.metaKey) && /^[1-9]$/.test(e.key)) {
+      e.preventDefault();
+      const idx = Number(e.key) - 1;
+      if (idx < tabs.length) activateTab(tabs[idx].id);
+    }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') { e.preventDefault(); openHistory(); }
+    else if (e.key === 'F5') { e.preventDefault(); refresh(); }
     else if ((e.ctrlKey || e.metaKey) && e.key === 'Tab') {
       e.preventDefault();
       const i = tabs.findIndex((t) => t.id === activeTabId);
@@ -785,7 +808,7 @@ function init() {
   wireEvents();
   renderBookmarks();
   let restored = false;
-  if (settings.rememberTabs && settings.history) {
+  if (settings.rememberTabs) {
     try {
       const saved = JSON.parse(localStorage.getItem('proxio.tabs') || '[]');
       if (Array.isArray(saved) && saved.length) {
@@ -799,6 +822,23 @@ function init() {
     } catch {}
   }
   if (!restored) createTab();
+  dismissSplash();
+}
+
+/* Splash: shown on every load, then fades out (or disappears at once
+   when animations are off). Never blocks the UI for long. */
+function dismissSplash() {
+  const splash = $('#splash');
+  if (!splash) return;
+  const hide = () => {
+    if (!settings.animations) { splash.remove(); return; }
+    splash.classList.add('hide');
+    setTimeout(() => splash.remove(), 420);
+  };
+  if (document.readyState === 'complete') hide();
+  else window.addEventListener('load', hide, { once: true });
+  setTimeout(hide, 1600); // safety net: never trap the user behind it
+  splash.addEventListener('click', hide, { once: true });
 }
 
 init();

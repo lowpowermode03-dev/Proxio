@@ -15,6 +15,13 @@ const { fromBase64Url, proxyUrl, contentTypeKind, rewriteBody } = require('./rew
 const jar = new CookieJar();
 setInterval(() => jar.prune(), 60_000).unref?.();
 
+// Reuse upstream connections: a page makes dozens of sub-resource
+// requests; a fresh TLS handshake per request is the slowest part of
+// proxying. Connections are only ever opened after DNS validation, so
+// reuse does not weaken the SSRF check.
+const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 64, keepAliveTimeout: 5000 });
+const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 64, keepAliveTimeout: 5000 });
+
 const HOP_BY_HOP = new Set([
   'connection',
   'keep-alive',
@@ -32,7 +39,13 @@ const HOP_BY_HOP = new Set([
 
 function getSessionId(req, res) {
   const match = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_sid=([^;]+)/);
-  if (match) return decodeURIComponent(match[1]);
+  if (match) {
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      // Malformed cookie value — fall through and issue a fresh id.
+    }
+  }
   const id = crypto.randomBytes(16).toString('hex');
   const secure = req.secure || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
   res.setHeader('Set-Cookie', `proxio_sid=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 3600}${secure}`);
@@ -116,6 +129,9 @@ function decodeBuffered(buffer, encoding) {
   // Upstream may ignore `Accept-Encoding: identity` and still send a
   // compressed body; decompress before rewriting instead of corrupting it.
   switch (String(encoding || '').toLowerCase()) {
+    case '':
+    case 'identity':
+      return buffer;
     case 'gzip':
     case 'x-gzip':
       return zlib.gunzipSync(buffer);
@@ -124,7 +140,9 @@ function decodeBuffered(buffer, encoding) {
     case 'br':
       return zlib.brotliDecompressSync(buffer);
     default:
-      return buffer;
+      // Unknown encoding (e.g. zstd): serving the raw bytes as text would
+      // corrupt the page, so fail loudly instead.
+      throw new Error(`Unsupported content-encoding “${encoding}”.`);
   }
 }
 
@@ -168,29 +186,57 @@ button:hover{filter:brightness(1.1)}
 </div></body></html>`);
 }
 
-function fetchUpstream({ method, target, headers, body, sessionId }) {
-  return new Promise((resolve, reject) => {
-    const lib = target.protocol === 'https:' ? https : http;
-    const req = lib.request(
-      {
-        protocol: target.protocol,
-        hostname: target.hostname,
-        port: target.port || undefined,
-        path: target.pathname + target.search,
-        method,
-        headers,
-        lookup: validatedLookup,
-        timeout: config.timeoutMs,
-      },
-      (upstream) => resolve(upstream),
-    );
-    req.on('timeout', () => req.destroy(new ProxyError(`Upstream took longer than ${config.timeoutMs}ms to respond.`, 504)));
-    req.on('error', (err) => {
-      if (err instanceof ProxyError) reject(err);
-      else reject(new ProxyError(`Could not reach ${target.host}: ${err.message}`, 502));
+function fetchUpstream({ method, target, headers, body }) {
+  const attempt = () =>
+    new Promise((resolve, reject) => {
+      const lib = target.protocol === 'https:' ? https : http;
+      let responded = false;
+      const req = lib.request(
+        {
+          protocol: target.protocol,
+          hostname: target.hostname,
+          port: target.port || undefined,
+          path: target.pathname + target.search,
+          method,
+          headers,
+          agent: lib === https ? httpsAgent : httpAgent,
+          lookup: validatedLookup,
+          timeout: config.timeoutMs,
+        },
+        (upstream) => {
+          responded = true;
+          resolve(upstream);
+        },
+      );
+      req.on('timeout', () => req.destroy(new ProxyError(`Upstream took longer than ${config.timeoutMs}ms to respond.`, 504)));
+      req.on('error', (err) => {
+        if (responded) return;
+        if (err instanceof ProxyError) reject(err);
+        else reject(err);
+      });
+      if (body && body.length) req.write(body);
+      req.end();
     });
-    if (body && body.length) req.write(body);
-    req.end();
+
+  // With keep-alive, a pooled socket can be half-closed server-side.
+  // Retry idempotent requests once on socket-level errors before any
+  // response bytes arrive; everything else fails fast as before.
+  return attempt().catch((err) => {
+    const retryable =
+      (method === 'GET' || method === 'HEAD') &&
+      err &&
+      !err.status &&
+      ['ECONNRESET', 'EPIPE', 'ECONNABORTED', 'EHOSTUNREACH', 'ENETUNREACH'].includes(err.code);
+    if (!retryable) {
+      throw err instanceof ProxyError
+        ? err
+        : new ProxyError(`Could not reach ${target.host}: ${err.message}`, 502);
+    }
+    return attempt().catch((second) => {
+      throw second instanceof ProxyError
+        ? second
+        : new ProxyError(`Could not reach ${target.host}: ${second.message}`, 502);
+    });
   });
 }
 
@@ -214,7 +260,7 @@ async function handleProxy(req, res) {
     const cookieHeader = jar.getHeader(sessionId, target.hostname, target.pathname, target.protocol === 'https:');
     if (cookieHeader) headers.cookie = cookieHeader;
 
-    const upstream = await fetchUpstream({ method: req.method, target, headers, body, sessionId });
+    const upstream = await fetchUpstream({ method: req.method, target, headers, body });
 
     // Store cookies server-side; never forward them to the browser.
     if (upstream.headers['set-cookie']) {
@@ -238,7 +284,11 @@ async function handleProxy(req, res) {
 
     const contentType = upstream.headers['content-type'] || '';
     const kind = contentTypeKind(contentType);
-    const shouldBuffer = kind !== null && methodMayHaveBody(req.method);
+    // 1xx / 204 / 304 never carry a body — never buffer them (a 304 with
+    // a text/html content-type would otherwise be "rewritten" from an
+    // empty body and served with a nonsense payload).
+    const noBodyStatus = status === 204 || status === 304 || (status >= 100 && status < 200);
+    const shouldBuffer = kind !== null && methodMayHaveBody(req.method) && !noBodyStatus;
 
     // Clean response headers: drop framing/CSP so proxied documents can be
     // displayed inside Proxio (the user explicitly navigated here), drop
@@ -267,6 +317,8 @@ async function handleProxy(req, res) {
       res.writeHead(status, outHeaders);
       upstream.pipe(res);
       upstream.on('error', () => res.destroy());
+      // Client went away mid-stream: stop pulling from upstream too.
+      res.on('close', () => { if (!res.writableEnded) upstream.destroy(); });
       return;
     }
 
@@ -363,6 +415,10 @@ function attachWebSocket(server) {
       const upstreamSocket = isSecure
         ? tls.connect({ host: wsUrl.hostname, port: Number(wsUrl.port || 443), servername: wsUrl.hostname, lookup: validatedLookup })
         : net.connect({ host: wsUrl.hostname, port: Number(wsUrl.port || 80), lookup: validatedLookup });
+      // Fail fast if the upstream never completes the handshake; the
+      // timeout is cleared once the handshake is sent so long-lived
+      // connections are not cut off.
+      const handshakeTimeout = setTimeout(() => upstreamSocket.destroy(), config.timeoutMs);
 
       // Give the upstream the target's cookies (server-side jar), not the
       // browser's proxio_sid, and present the target origin like a real
@@ -373,6 +429,7 @@ function attachWebSocket(server) {
         : undefined;
 
       const forwardHandshake = () => {
+        clearTimeout(handshakeTimeout);
         const lines = [`GET ${wsUrl.pathname}${wsUrl.search} HTTP/1.1`, `Host: ${wsUrl.host}`, `Origin: ${wsUrl.origin}`];
         for (const [k, v] of Object.entries(req.headers)) {
           const lower = k.toLowerCase();

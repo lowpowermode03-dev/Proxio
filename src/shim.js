@@ -19,7 +19,6 @@
 const SHIM = `
 (function () {
   try {
-    var ORIGIN = window.__PROXIO_ORIGIN__ || '';
     var PAGE = window.__PROXIO_PAGE_URL__ || location.href;
     function b64url(str) {
       var b = btoa(unescape(encodeURIComponent(str)));
@@ -34,9 +33,13 @@ const SHIM = `
     function prox(u) {
       try {
         if (skip(u)) return u;
+        // Already proxied, or an absolute URL pointing at the Proxio
+        // origin itself: leave it alone. (Relative /proxy?u=… values
+        // must NOT be re-resolved against the page URL.)
+        if (typeof u === 'string' && (u.indexOf('/proxy?') === 0 || u.indexOf('/proxy-ws?') === 0)) return u;
         var abs = new URL(u, PAGE);
         if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return u;
-        if (abs.origin === ORIGIN) return u;
+        if (abs.origin === location.origin) return u;
         var t = '';
         try { t = sessionStorage.getItem('proxio_token') || ''; } catch (e) {}
         return '/proxy?u=' + b64url(abs.href) + (t ? '&t=' + encodeURIComponent(t) : '');
@@ -173,7 +176,10 @@ const SHIM = `
             ['src', 'href', 'action', 'poster', 'data'].forEach(function (attr) {
               try {
                 var v = node.getAttribute && node.getAttribute(attr);
-                if (v && isExternal(v)) node.setAttribute(attr, prox(v));
+                // Rewrite relative refs too (resolve against PAGE), not
+                // just absolute ones — relative dynamic srcs must not
+                // load from the Proxio origin.
+                if (v) { var p = prox(v); if (p !== v) node.setAttribute(attr, p); }
               } catch (e) {}
             });
             if (node.querySelectorAll) {
@@ -181,7 +187,7 @@ const SHIM = `
                 ['src', 'href', 'action'].forEach(function (attr) {
                   try {
                     var v = el.getAttribute(attr);
-                    if (v && isExternal(v)) el.setAttribute(attr, prox(v));
+                    if (v) { var p = prox(v); if (p !== v) el.setAttribute(attr, p); }
                   } catch (e) {}
                 });
               });
