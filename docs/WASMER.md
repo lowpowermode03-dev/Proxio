@@ -57,11 +57,18 @@ on QuickJS. As of this writing:
   helps, but do not treat Wasmer as a session-persistent host. A
   long-lived Node host (Render, Fly.io, VPS, Docker) is still the
   best fit for logins and sessions.
-- **WebSockets are unproven on Wasmer.** The Wasmer gateway supports
-  WebSocket upgrades, and Proxio attaches its upgrade handler to the
-  HTTP server, but this has not been verified on Wasmer Edge. Test it
-  after deploying (see [Verify](#verify)); sites that rely on
-  proxied WebSockets may fail until this is confirmed.
+- **WebSockets require Proxy mode, not WCGI.** Wasmer Edge has two
+  deployment modes: *Proxy* mode runs a persistent server listening
+  on a port and forwards traffic (including HTTP/1.1 `Upgrade`
+  requests) to the running instance, while *WCGI* mode starts a fresh
+  instance per request and cannot carry upgrades. Node apps run via
+  `npm start` listening on `$PORT` — the persistent model — and this
+  repo has no `wasmer.toml`/WCGI runner, so the deployment is not in
+  WCGI mode. Proxio attaches its `/proxy-ws` upgrade handler to the
+  HTTP server, so WebSockets should work while an instance is warm;
+  verify with the [Verify](#verify) steps. If they fail, first
+  confirm the app is still running as a persistent server and not
+  behind a WCGI runner.
 - **QuickJS is an interpreter, not a JIT.** HTML/CSS rewriting is
   CPU-bound, so expect noticeably slower responses than native Node,
   especially on cold starts. Functionally the same; just slower.
@@ -89,8 +96,11 @@ deployment:
 4. Open a site that sets cookies and reload it: the login state should
    persist while the instance stays warm, and may reset after idle
    shutdown or rescaling (expected, see above).
-5. Try a WebSocket-backed site. If the proxied connection never opens,
-   that is the known unverified limitation, not a misconfiguration.
+5. Try a WebSocket-backed site (e.g. bloxd.io). In DevTools →
+   Network → WS filter, the `/proxy-ws` entries should show status
+   **101** and stay open. If they fail immediately, confirm the app
+   is running as a persistent server (Proxy mode) and not behind a
+   WCGI runner — see the WebSockets note above.
 
 Run the local test suite before merging: `npm test`.
 
