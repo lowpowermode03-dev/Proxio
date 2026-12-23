@@ -38,12 +38,13 @@ const BACKGROUNDS = [
 const DEFAULT_SETTINGS = {
   theme: 'dark', engine: 'duckduckgo', animations: true,
   history: true, rememberTabs: true, background: 'black',
-  backgroundColor: '', backgroundImage: '',
+  backgroundColor: '', backgroundImage: '', gameMode: false,
 };
 let settings = { ...DEFAULT_SETTINGS };
 try { settings = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('proxio.settings') || '{}') }; } catch {}
 
 let privateMode = false;
+let gameMode = false;
 let tabSeq = 0;
 let tabs = [];
 let closedTabs = []; // stack of { url, title } for Ctrl+Shift+T
@@ -77,6 +78,10 @@ function effectiveTheme() {
 function applySettings() {
   document.documentElement.dataset.theme = effectiveTheme();
   document.body.classList.toggle('no-animations', !settings.animations);
+  gameMode = settings.gameMode === true;
+  document.body.classList.toggle('game-mode', gameMode);
+  $('#btnGame')?.classList.toggle('on', gameMode);
+  $('#btnGame')?.setAttribute('aria-pressed', String(gameMode));
   $$('#themeSeg button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.themeVal === settings.theme)));
   $('#setEngine').value = settings.engine;
   $('#setAnimations').checked = settings.animations;
@@ -306,7 +311,9 @@ function loadUrl(tab, target) {
   const iframe = document.createElement('iframe');
   iframe.src = proxyUrl(target);
   iframe.setAttribute('allow', 'camera; microphone; geolocation; clipboard-write; autoplay; encrypted-media; fullscreen');
-  iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-presentation');
+  // allow-pointer-lock / allow-orientation-lock are required for
+  // mouse-look and mobile games; without them the browser blocks them.
+  iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-presentation allow-pointer-lock allow-orientation-lock');
   iframe.title = tab.title;
   tab.iframe = iframe;
   iframe.addEventListener('load', () => onIframeLoad(tab));
@@ -644,6 +651,44 @@ function submitShortcutDialog() {
   return true;
 }
 
+/* ── Game mode ──
+   Captures every key at the Proxio level and relays it into the active
+   tab's website, so game controls (WASD, arrows, space, …) work even
+   when focus is on Proxio's chrome instead of the page. Proxio
+   shortcuts (Ctrl/Meta/Alt) and typing in inputs are never relayed.
+   Note: relayed events are synthetic (isTrusted === false), so games
+   that refuse untrusted input still need the iframe focused. */
+function setGameMode(on) {
+  gameMode = on !== undefined ? on : !gameMode;
+  settings.gameMode = gameMode;
+  saveSettings();
+  document.body.classList.toggle('game-mode', gameMode);
+  $('#btnGame')?.classList.toggle('on', gameMode);
+  $('#btnGame')?.setAttribute('aria-pressed', String(gameMode));
+  toast(gameMode ? 'Game mode on — all keys are relayed to the website' : 'Game mode off');
+  if (gameMode) { try { activeTab()?.iframe?.focus(); } catch {} }
+}
+function relayKeyEvent(e) {
+  if (!gameMode) return;
+  const t = document.activeElement;
+  if ((t && /INPUT|TEXTAREA|SELECT/.test(t.tagName || '')) || t?.isContentEditable) return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const win = activeTab()?.iframe?.contentWindow;
+  if (!win) return;
+  e.preventDefault();
+  e.stopPropagation();
+  try {
+    const ev = new KeyboardEvent(e.type, {
+      key: e.key, code: e.code, location: e.location, repeat: e.repeat,
+      shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey,
+      bubbles: true, cancelable: true, composed: true,
+    });
+    Object.defineProperty(ev, 'keyCode', { value: e.keyCode });
+    Object.defineProperty(ev, 'which', { value: e.which });
+    win.dispatchEvent(ev);
+  } catch {}
+}
+
 /* ── Private mode ── */
 function togglePrivate(force) {
   privateMode = force !== undefined ? force : !privateMode;
@@ -661,6 +706,13 @@ function wireEvents() {
   $('#btnReload').addEventListener('click', () => { activeTab()?.loading ? stopLoading() : refresh(); });
   $('#btnPrivate').addEventListener('click', () => togglePrivate());
   $('#btnPrivateOff').addEventListener('click', () => togglePrivate(false));
+  $('#btnGame').addEventListener('click', () => setGameMode());
+  // Clicking the viewport in game mode hands focus to the website.
+  $('#viewport').addEventListener('pointerdown', () => {
+    if (gameMode) { try { activeTab()?.iframe?.focus(); } catch {} }
+  });
+  // Always installed; no-ops unless game mode is on.
+  ['keydown', 'keyup', 'keypress'].forEach((type) => document.addEventListener(type, relayKeyEvent, true));
   $('#btnHistory').addEventListener('click', openHistory);
   $('[data-close-history]').addEventListener('click', closeHistory);
   $('#btnStar').addEventListener('click', () => toggleBookmark(activeTab()));
@@ -680,6 +732,7 @@ function wireEvents() {
     const tab = activeTab();
     if (action === 'new-tab') createTab();
     if (action === 'private-tab') { togglePrivate(true); createTab(); }
+    if (action === 'game-mode') setGameMode();
     if (action === 'bookmark') toggleBookmark(tab);
     if (action === 'download') downloadPage(tab?.url);
     if (action === 'history') openHistory();
@@ -778,6 +831,7 @@ function wireEvents() {
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') { e.preventDefault(); toggleBookmark(activeTab()); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); downloadCurrentPage(); }
     else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'n') { e.preventDefault(); togglePrivate(); }
+    else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'g') { e.preventDefault(); setGameMode(); }
     else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 't') {
       e.preventDefault();
       const last = closedTabs.pop();

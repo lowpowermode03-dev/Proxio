@@ -17,7 +17,9 @@ const config = {
   maxRedirects: intEnv('PROXIO_MAX_REDIRECTS', 10),
   maxRewriteBytes: intEnv('PROXIO_MAX_REWRITE_BYTES', 5 * 1024 * 1024),
   maxBodyBytes: intEnv('PROXIO_MAX_BODY_BYTES', 10 * 1024 * 1024),
-  proxyRateLimit: intEnv('PROXIO_PROXY_RATE_LIMIT', 180),
+  // Generous enough for games that poll through /proxy; still bounded
+  // so a single IP cannot flood the upstream. Tune via env.
+  proxyRateLimit: intEnv('PROXIO_PROXY_RATE_LIMIT', 600),
   rateWindowMs: intEnv('PROXIO_RATE_WINDOW_MS', 60000),
   accessToken: process.env.PROXIO_ACCESS_TOKEN || '',
   allowPrivate: boolEnv('PROXIO_ALLOW_PRIVATE', false),
