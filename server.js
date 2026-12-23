@@ -33,6 +33,10 @@ function createApp() {
     setHeaders(res, filePath) {
       // Never serve a stale UI — the app is a small static bundle.
       if (/\.(html|js|css|svg)$/.test(filePath)) res.set('Cache-Control', 'no-cache');
+      // Proxio's own shell only: keep it out of third-party frames and
+      // prevent MIME-sniffing. /proxy responses are handled separately.
+      res.set('X-Content-Type-Options', 'nosniff');
+      res.set('X-Frame-Options', 'DENY');
     },
   }));
 

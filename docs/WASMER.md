@@ -67,13 +67,11 @@ Wasmer. Verify before relying on them.
 
 ## Configure
 
-Edit `app.yaml` and set `owner` to your Wasmer username (the account
-from `wasmer login`):
-
-```yaml
-name: proxio
-owner: your-wasmer-username   # <- replace this
-```
+Nothing to edit. `app.yaml` deliberately has **no `owner` field** —
+`wasmer deploy` uses the account from `wasmer login` and asks once,
+defaulting to your username (press Enter to accept). The deploy
+wrapper (`scripts/deploy-wasmer.sh`) strips any `owner`/`app_id`
+lines the CLI appends, so the committed manifest stays account-free.
 
 Optional hardening: set `PROXIO_ACCESS_TOKEN` in the Wasmer dashboard
 under your app's environment variables so the proxy requires the
@@ -84,7 +82,7 @@ Leave `PORT` unset; Wasmer injects it.
 
 ```bash
 npm run deploy:wasmer
-# equivalent: wasmer deploy --build-remote
+# equivalent: wasmer deploy --build-remote --no-persist-id
 ```
 
 `--build-remote` builds the Node app on Wasmer's builders instead of
@@ -93,6 +91,13 @@ the deploy itself. Wasmer prints the live URL (a `*.wasmer.app`
 subdomain) when the deployment finishes. The health check in
 `app.yaml` (`GET /api/health`, expecting `"ok":true`) gates the
 deployment becoming healthy.
+
+Sign-in note: Wasmer Edge IPs are datacenter IPs, and sites like
+Google commonly challenge sign-ins from them (CAPTCHA, "browser may
+not be secure"). Proxio forwards your real browser User-Agent and
+keeps cookies server-side per domain, which helps, but it cannot
+defeat those anti-abuse checks — see the Limitations section of the
+README.
 
 ## Verify
 

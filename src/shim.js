@@ -106,15 +106,51 @@ const SHIM = `
     document.addEventListener('submit', function (e) {
       try {
         var f = e.target;
-        if (f && f.getAttribute && f.getAttribute('action') && isExternal(f.getAttribute('action'))) {
-          e.preventDefault();
+        if (!f || !f.getAttribute || f.getAttribute('data-proxio-submitted')) return;
+        var action = f.getAttribute('action') || PAGE;
+        if (/^(data|blob|javascript|mailto|tel|sms|about):/i.test(action)) return;
+        e.preventDefault();
+        var method = (f.getAttribute('method') || 'get').toLowerCase();
+        if (method === 'post') {
+          // Preserve a real POST (method, enctype, file inputs) through
+          // the proxy instead of downgrading to a GET navigation — login
+          // forms break if their POST is lost. A hidden clone submits
+          // natively; the proxy forwards the body and the browser follows
+          // the proxied redirect.
+          var clone = f.cloneNode(true);
+          clone.setAttribute('action', prox(action));
+          clone.setAttribute('method', 'post');
+          clone.setAttribute('data-proxio-submitted', '1');
+          clone.style.display = 'none';
+          document.body.appendChild(clone);
+          clone.submit();
+          clone.remove();
+        } else {
           var data = new FormData(f);
           var qs = new URLSearchParams();
           data.forEach(function (v, k) { qs.append(k, v); });
-          location.href = prox(f.getAttribute('action')) + (f.getAttribute('action').indexOf('?') === -1 ? '?' : '&') + qs.toString();
+          var url = prox(action);
+          location.href = url + (url.indexOf('?') === -1 ? '?' : '&') + qs.toString();
         }
       } catch (err) {}
     }, true);
+
+    // sendBeacon (analytics / unload pings) and EventSource (SSE).
+    if (navigator.sendBeacon) {
+      var origBeacon = navigator.sendBeacon.bind(navigator);
+      navigator.sendBeacon = function (url, data) {
+        try { url = prox(url); } catch (e) {}
+        return origBeacon(url, data);
+      };
+    }
+    if (window.EventSource) {
+      var OrigES = window.EventSource;
+      window.EventSource = function (url, init) {
+        try { url = prox(url); } catch (e) {}
+        return init !== undefined ? new OrigES(url, init) : new OrigES(url);
+      };
+      try { window.EventSource.prototype = OrigES.prototype; } catch (e) {}
+    }
 
     // Rewrite src/href on elements added after load.
     try {

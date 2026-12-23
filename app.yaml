@@ -1,7 +1,10 @@
 # Proxio on Wasmer Edge.
 #
-# Before deploying, replace `owner` below with your Wasmer username
-# (the account you authenticate with `wasmer login`). See docs/WASMER.md.
+# No owner/username to enter here on purpose: `wasmer deploy` uses the
+# account from `wasmer login` (it asks once, defaulting to your
+# username). The deploy script (scripts/deploy-wasmer.sh) strips any
+# owner/app_id lines the CLI appends, so this file stays account-free.
+# See docs/WASMER.md.
 #
 # Wasmer Edge runs Node.js apps by running `npm start` (node server.js)
 # and forwarding HTTP traffic to the port from $PORT, which the platform
@@ -9,7 +12,6 @@
 
 kind: wasmer.io/App.v0
 name: proxio
-owner: your-wasmer-username
 package: .
 
 # Pin a single region on purpose: Proxio keeps cookies in an in-memory

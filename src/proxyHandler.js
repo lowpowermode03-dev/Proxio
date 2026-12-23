@@ -5,6 +5,7 @@ const https = require('node:https');
 const net = require('node:net');
 const tls = require('node:tls');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 
 const config = require('./config');
 const { ProxyError, validatedLookup, validateAndResolve } = require('./ssrf');
@@ -66,7 +67,7 @@ function checkAccessToken(req) {
   }
 }
 
-function unproxyHeaderValue(value, selfOrigin) {
+function unproxyHeaderValue(value) {
   // Referer / Origin sent by the proxied page points at the Proxio origin.
   // Map /proxy?u=… values back to the real origin so upstream sites see a
   // plausible referer instead of the proxy.
@@ -80,24 +81,51 @@ function unproxyHeaderValue(value, selfOrigin) {
   return value;
 }
 
-function buildUpstreamHeaders(req, target) {
+function isSelfUrl(value, selfOrigin) {
+  return Boolean(selfOrigin) && (value === selfOrigin || value.startsWith(`${selfOrigin}/`));
+}
+
+function buildUpstreamHeaders(req, target, selfOrigin) {
   const headers = {};
   for (const [key, value] of Object.entries(req.headers)) {
     const lower = key.toLowerCase();
     if (HOP_BY_HOP.has(lower) || lower.startsWith('sec-fetch-') || lower === 'accept-encoding') continue;
     if (lower === 'referer' || lower === 'origin') {
-      const unproxied = unproxyHeaderValue(value, '');
-      if (unproxied) headers[key] = unproxied;
+      const unproxied = unproxyHeaderValue(value);
+      // A bare Proxio-origin referer/origin is not the real page: drop it
+      // rather than leak the proxy origin to the upstream (sign-in flows
+      // commonly reject mismatched Origin). A real external referer is kept.
+      if (unproxied && !isSelfUrl(unproxied, selfOrigin)) headers[key] = unproxied;
       continue;
     }
     headers[key] = value;
   }
   headers.host = target.host;
+  // A browser submitting a form / fetch to the target would send the
+  // target's own origin. Mirror that so auth endpoints do not see a
+  // cross-origin POST coming from the proxy.
+  if (req.method !== 'GET' && req.method !== 'HEAD') headers.origin = target.origin;
   // Request uncompressed bodies so buffered responses can be rewritten
   // reliably. Simpler and safer than re-encoding gzip/br on the way back.
   headers['accept-encoding'] = 'identity';
   if (config.userAgentOverride) headers['user-agent'] = config.userAgentOverride;
   return headers;
+}
+
+function decodeBuffered(buffer, encoding) {
+  // Upstream may ignore `Accept-Encoding: identity` and still send a
+  // compressed body; decompress before rewriting instead of corrupting it.
+  switch (String(encoding || '').toLowerCase()) {
+    case 'gzip':
+    case 'x-gzip':
+      return zlib.gunzipSync(buffer);
+    case 'deflate':
+      return zlib.inflateSync(buffer);
+    case 'br':
+      return zlib.brotliDecompressSync(buffer);
+    default:
+      return buffer;
+  }
 }
 
 function readBody(req) {
@@ -180,18 +208,17 @@ async function handleProxy(req, res) {
     });
 
     const sessionId = getSessionId(req, res);
-    const originKey = target.origin;
     const body = req.method === 'GET' || req.method === 'HEAD' ? null : await readBody(req);
 
-    const headers = buildUpstreamHeaders(req, target);
-    const cookieHeader = jar.getHeader(sessionId, originKey, target.pathname);
+    const headers = buildUpstreamHeaders(req, target, selfOrigin);
+    const cookieHeader = jar.getHeader(sessionId, target.hostname, target.pathname, target.protocol === 'https:');
     if (cookieHeader) headers.cookie = cookieHeader;
 
     const upstream = await fetchUpstream({ method: req.method, target, headers, body, sessionId });
 
     // Store cookies server-side; never forward them to the browser.
     if (upstream.headers['set-cookie']) {
-      jar.setFromHeaders(sessionId, originKey, upstream.headers['set-cookie']);
+      jar.setFromHeaders(sessionId, target.hostname, target.pathname, upstream.headers['set-cookie']);
     }
 
     // Redirects: send the browser back through the proxy so relative /
@@ -273,8 +300,13 @@ async function handleProxy(req, res) {
           { isDocument },
         );
       }
-      const text = Buffer.concat(chunks).toString('utf8');
-      const rewritten = rewriteBody(kind, text, target.href, (u) => proxyUrl(u, req.query.t || ''));
+      let rewritten;
+      try {
+        const text = decodeBuffered(Buffer.concat(chunks), upstream.headers['content-encoding']).toString('utf8');
+        rewritten = rewriteBody(kind, text, target.href, (u) => proxyUrl(u, req.query.t || ''));
+      } catch (err) {
+        return errorPage(res, 502, 'Could not decode page', err.message, { isDocument });
+      }
       delete outHeaders['content-length'];
       delete outHeaders['content-encoding'];
       res.writeHead(status, outHeaders);
@@ -332,12 +364,22 @@ function attachWebSocket(server) {
         ? tls.connect({ host: wsUrl.hostname, port: Number(wsUrl.port || 443), servername: wsUrl.hostname, lookup: validatedLookup })
         : net.connect({ host: wsUrl.hostname, port: Number(wsUrl.port || 80), lookup: validatedLookup });
 
+      // Give the upstream the target's cookies (server-side jar), not the
+      // browser's proxio_sid, and present the target origin like a real
+      // browser connecting to the site directly.
+      const sidMatch = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_sid=([^;]+)/);
+      const wsCookie = sidMatch
+        ? jar.getHeader(decodeURIComponent(sidMatch[1]), wsUrl.hostname, wsUrl.pathname, isSecure)
+        : undefined;
+
       const forwardHandshake = () => {
-        const lines = [`GET ${wsUrl.pathname}${wsUrl.search} HTTP/1.1`, `Host: ${wsUrl.host}`];
+        const lines = [`GET ${wsUrl.pathname}${wsUrl.search} HTTP/1.1`, `Host: ${wsUrl.host}`, `Origin: ${wsUrl.origin}`];
         for (const [k, v] of Object.entries(req.headers)) {
-          if (['host', 'connection', 'content-length'].includes(k.toLowerCase())) continue;
+          const lower = k.toLowerCase();
+          if (['host', 'connection', 'content-length', 'cookie', 'origin'].includes(lower)) continue;
           lines.push(`${k}: ${v}`);
         }
+        if (wsCookie) lines.push(`Cookie: ${wsCookie}`);
         upstreamSocket.write(lines.join('\r\n') + '\r\n\r\n');
         if (head?.length) upstreamSocket.write(head);
       };
