@@ -58,6 +58,9 @@ before(async () => {
       res.setHeader('Content-Type', 'text/html');
       res.setHeader('Content-Encoding', 'gzip');
       res.end(zlib.gzipSync('<title>Zipped</title><a href="/page2">next</a>'));
+    } else if (req.url === '/not-modified') {
+      res.writeHead(304, { 'Content-Type': 'text/html' });
+      res.end();
     } else if (req.url === '/img.png') {
       res.setHeader('Content-Type', 'image/png');
       res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
@@ -171,6 +174,13 @@ describe('proxy engine', () => {
     assert.match(text, /href="\/proxy\?u=/);
   });
 
+  it('passes 304 responses through without buffering', async () => {
+    const target = `http://127.0.0.1:${upstreamPort}/not-modified`;
+    const res = await fetch(base + '/proxy?u=' + proxyUrl(target).split('?u=')[1]);
+    assert.equal(res.status, 304);
+    assert.equal(await res.text(), '');
+  });
+
   it('streams binary assets untouched', async () => {
     const res = await fetch(base + '/proxy?u=' + proxyUrl(`http://127.0.0.1:${upstreamPort}/img.png`).split('?u=')[1]);
     assert.equal(res.status, 200);
@@ -205,6 +215,16 @@ describe('rewriter unit', () => {
     assert.ok(out.includes(`var tpl = '<a href="https://example.com/inner">x</a>'`), 'script body must pass through verbatim');
     assert.ok(!out.includes('href="https://example.com/real"'), 'real link must be proxied');
     assert.match(out, /href="\/proxy\?u=/);
+  });
+
+  it('leaves textarea / title raw text untouched', () => {
+    const out = rewriteHtml(
+      '<title>a href="https://example.com/t"</title><textarea><a href="https://example.com/inner">x</a></textarea><a href="https://example.com/real">y</a>',
+      'https://example.com/',
+    );
+    assert.ok(out.includes('<title>a href="https://example.com/t"</title>'), 'title body must be verbatim');
+    assert.ok(out.includes('<a href="https://example.com/inner">x</a>'), 'textarea body must be verbatim');
+    assert.ok(!out.includes('href="https://example.com/real"'), 'real link must be proxied');
   });
 
   it('does not inject the shim into SVG documents', () => {

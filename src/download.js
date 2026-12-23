@@ -11,6 +11,7 @@
 const http = require('node:http');
 const https = require('node:https');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const config = require('./config');
 const { ProxyError, validatedLookup, validateAndResolve } = require('./ssrf');
 const { createZip } = require('./zip');
@@ -72,11 +73,29 @@ function fetchRaw(targetUrl, { method = 'GET', maxBytes = MAX_TOTAL_BYTES } = {}
           }
           chunks.push(chunk);
         });
-        upstream.on('end', () => resolve({
-          status: upstream.statusCode,
-          headers: upstream.headers,
-          body: Buffer.concat(chunks),
-        }));
+        upstream.on('end', () => {
+          let body = Buffer.concat(chunks);
+          // Upstreams may ignore `Accept-Encoding: identity` and still
+          // compress; store the decompressed bytes (and drop the header
+          // so downstream CSS/HTML handling sees plain text).
+          const encoding = String(upstream.headers['content-encoding'] || '').toLowerCase();
+          try {
+            if (encoding === 'gzip' || encoding === 'x-gzip') body = zlib.gunzipSync(body);
+            else if (encoding === 'deflate') body = zlib.inflateSync(body);
+            else if (encoding === 'br') body = zlib.brotliDecompressSync(body);
+            else if (encoding && encoding !== 'identity') {
+              reject(new ProxyError(`Unsupported content-encoding “${encoding}” from ${target.host}.`, 502));
+              return;
+            }
+          } catch (err) {
+            reject(err instanceof ProxyError ? err : new ProxyError(`Could not decompress response from ${target.host}.`, 502));
+            return;
+          }
+          const headers = { ...upstream.headers };
+          delete headers['content-encoding'];
+          delete headers['content-length'];
+          resolve({ status: upstream.statusCode, headers, body });
+        });
         upstream.on('error', reject);
       },
     );

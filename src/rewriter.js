@@ -123,6 +123,14 @@ function rewriteHtml(html, baseUrl, makeProxyUrl = proxyUrl, opts = {}) {
   // original page URL server-side instead.
   out = out.replace(/<base\b[^>]*>/gi, '');
 
+  // Shield <textarea> and <title> bodies: they are raw text, so anything
+  // inside them must pass through byte-for-byte.
+  const rawBlocks = [];
+  out = out.replace(/<(textarea|title)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, (m) => {
+    rawBlocks.push(m);
+    return `\u0001RAW${rawBlocks.length - 1}\u0001`;
+  });
+
   // Shield inline <script> bodies: only the opening tag's attributes are
   // rewritten. Rewriting href=/src= patterns inside JS strings (common
   // in SPAs and JSON blobs) corrupts the script and glitches the page.
@@ -136,7 +144,7 @@ function rewriteHtml(html, baseUrl, makeProxyUrl = proxyUrl, opts = {}) {
     lastIndex = match.index + match[0].length;
   }
   shielded += rewriteSegment(out.slice(lastIndex), baseUrl, makeProxyUrl);
-  out = shielded;
+  out = shielded.replace(/\u0001RAW(\d+)\u0001/g, (m, i) => rawBlocks[Number(i)] ?? m);
 
   // Inject origin markers + runtime shim as early as possible. Skipped
   // for SVG (no <head>, often an XML prolog — prepending scripts breaks
