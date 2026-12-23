@@ -1,0 +1,63 @@
+'use strict';
+
+const path = require('node:path');
+const express = require('express');
+const config = require('./src/config');
+const { handleProxy, clearCookies, attachWebSocket } = require('./src/proxyHandler');
+const { handleDownload } = require('./src/download');
+const { proxyRateLimit } = require('./src/rateLimit');
+
+function createApp() {
+  const app = express();
+  app.disable('x-powered-by');
+  // Trust a single reverse proxy hop (Render / Fly / Railway / nginx) so
+  // req.ip and req.protocol reflect the real client.
+  app.set('trust proxy', 1);
+
+  app.get('/api/health', (req, res) => {
+    res.json({ ok: true, name: 'Proxio', version: '1.0.0', uptime: process.uptime() });
+  });
+
+  app.post('/api/cookies/clear', express.json({ limit: '10kb' }), clearCookies);
+
+  // The proxy. Rate-limited, SSRF-guarded, server-side rewriting.
+  // (Not express.json — bodies are forwarded raw in the handler.)
+  app.all('/proxy', proxyRateLimit, handleProxy);
+
+  // Download a page + its assets as a .zip (Ctrl+S style).
+  app.get('/api/download', proxyRateLimit, handleDownload);
+
+  // Static Proxio UI (public/). Index, styles, app.js, favicon.
+  app.use(express.static(path.join(__dirname, 'public'), {
+    maxAge: process.env.NODE_ENV === 'production' ? '1h' : 0,
+    setHeaders(res, filePath) {
+      // Never serve a stale UI — the app is a small static bundle.
+      if (/\.(html|js|css|svg)$/.test(filePath)) res.set('Cache-Control', 'no-cache');
+    },
+  }));
+
+  // Friendly 404 for unknown API routes; everything else serves the SPA.
+  app.use((req, res, next) => {
+    if (req.path.startsWith('/api/') || req.path === '/proxy') {
+      return res.status(404).json({ error: 'Not found' });
+    }
+    next();
+  });
+  app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+
+  return app;
+}
+
+function start() {
+  const app = createApp();
+  const server = app.listen(config.port, config.host, () => {
+    // eslint-disable-next-line no-console
+    console.log(`\n  ◈ PROXIO — Your Web. Your Freedom.\n  ➜  http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${config.port}\n`);
+  });
+  attachWebSocket(server);
+  return server;
+}
+
+if (require.main === module) start();
+
+module.exports = { createApp, start };
