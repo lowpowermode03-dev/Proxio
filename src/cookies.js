@@ -21,11 +21,20 @@
  *  - `__Host-` / `__Secure-` prefix rules are enforced on receipt.
  *  - A cookie whose Domain does not cover the setting host is dropped.
  *
- * Limitation: the jar is in-memory. Restarting Proxio clears sessions.
- * Do not store or log cookie values.
+ * Persistence is opt-in: by default the jar is in-memory and restarting
+ * Proxio clears sessions. PROXIO_COOKIE_STORE=sqlite keeps a local
+ * write-through file; =redis (with PROXIO_REDIS_URL) shares the jar
+ * across instances. Cookie values are never logged.
  */
 
 const MAX_COOKIES_PER_DOMAIN = 100;
+const SESSION_TTL_SEC = 30 * 24 * 3600; // matches the proxio_sid cookie Max-Age
+
+function warnFallback(msg, err) {
+  try {
+    console.warn(`[Proxio] ${msg}`, err ? (err.code || err.message || String(err)) : '');
+  } catch {}
+}
 
 function domainMatches(host, domain, hostOnly) {
   if (hostOnly) return host === domain;
@@ -97,8 +106,121 @@ function parseSetCookie(header, requestHost, requestPath) {
 }
 
 class CookieJar {
-  constructor() {
+  /**
+   * @param {object} [opts]
+   * @param {'memory'|'sqlite'|'redis'} [opts.store] persistence backend
+   * @param {string} [opts.path] SQLite file (store: 'sqlite')
+   * @param {object} [opts.redis] RedisClient (store: 'redis')
+   * Default is in-memory: restarting Proxio clears sessions, exactly as
+   * documented. 'sqlite' loads every stored cookie at boot and writes
+   * through on every change; 'redis' loads a session lazily on first
+   * use and writes through, so the jar survives restarts and is shared
+   * across instances. Cookie values are never logged.
+   */
+  constructor(opts = {}) {
+    this.store = opts.store || 'memory';
+    if (!['memory', 'sqlite', 'redis'].includes(this.store)) {
+      warnFallback(`Unknown PROXIO_COOKIE_STORE=${JSON.stringify(this.store)}; using 'memory'.`);
+      this.store = 'memory';
+    }
     this.sessions = new Map(); // sessionId -> Map(domain -> Map("name\npath" -> cookie))
+    this.loadedSessions = new Set(); // redis: sessions already rehydrated
+    this.db = null;
+    this.redis = opts.redis || null;
+    if (this.store === 'sqlite') this._openSqlite(opts.path);
+    if (this.store === 'redis' && !this.redis) {
+      warnFallback('PROXIO_COOKIE_STORE=redis but no Redis client; using the in-memory cookie jar.');
+      this.store = 'memory';
+    }
+  }
+
+  _openSqlite(filePath) {
+    try {
+      // node:sqlite is built into Node >= 22.5; unavailable on some
+      // serverless runtimes, in which case we stay in-memory.
+      const { DatabaseSync } = require('node:sqlite');
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const resolved = path.resolve(filePath || './data/proxio-cookies.db');
+      fs.mkdirSync(path.dirname(resolved), { recursive: true });
+      this.db = new DatabaseSync(resolved);
+      this.db.exec(
+        'CREATE TABLE IF NOT EXISTS proxio_cookies (' +
+          'session_id TEXT NOT NULL, domain TEXT NOT NULL, cookie_key TEXT NOT NULL, ' +
+          'data TEXT NOT NULL, PRIMARY KEY (session_id, domain, cookie_key))',
+      );
+      const rows = this.db
+        .prepare('SELECT session_id, domain, cookie_key, data FROM proxio_cookies')
+        .all();
+      for (const row of rows) {
+        try {
+          const c = JSON.parse(row.data);
+          if (c.expires !== null && c.expires <= Date.now()) continue;
+          const map = this._domainMap(row.session_id, row.domain, true);
+          map.set(row.cookie_key, c);
+        } catch {}
+      }
+    } catch (err) {
+      warnFallback('Cookie store: SQLite unavailable, using the in-memory cookie jar.', err);
+      this.store = 'memory';
+      this.db = null;
+    }
+  }
+
+  /** Rehydrate one session from Redis (no-op for memory/sqlite). */
+  async ensureLoaded(sessionId) {
+    if (this.store !== 'redis' || !this.redis || this.loadedSessions.has(sessionId)) return;
+    this.loadedSessions.add(sessionId);
+    try {
+      const flat = await this.redis.command('HGETALL', `proxio:cookies:${sessionId}`);
+      if (!Array.isArray(flat)) return;
+      for (let i = 0; i + 1 < flat.length; i += 2) {
+        const sep = flat[i].indexOf('\n');
+        if (sep === -1) continue;
+        try {
+          const c = JSON.parse(flat[i + 1]);
+          if (c.expires !== null && c.expires <= Date.now()) continue;
+          this._domainMap(sessionId, flat[i].slice(0, sep), true).set(flat[i].slice(sep + 1), c);
+        } catch {}
+      }
+    } catch {}
+  }
+
+  _persistSession(sessionId) {
+    if (this.store === 'sqlite' && this.db) {
+      try {
+        this.db.prepare('DELETE FROM proxio_cookies WHERE session_id = ?').run(sessionId);
+        const sess = this.sessions.get(sessionId);
+        if (!sess) return;
+        const insert = this.db.prepare(
+          'INSERT INTO proxio_cookies (session_id, domain, cookie_key, data) VALUES (?, ?, ?, ?)',
+        );
+        for (const [domain, map] of sess) {
+          for (const [key, c] of map) insert.run(sessionId, domain, key, JSON.stringify(c));
+        }
+      } catch {}
+      return;
+    }
+    if (this.store === 'redis' && this.redis) {
+      // Best-effort, fire-and-forget: a Redis hiccup must not fail the
+      // proxied request. The in-memory jar keeps serving this process.
+      (async () => {
+        try {
+          const key = `proxio:cookies:${sessionId}`;
+          const sess = this.sessions.get(sessionId);
+          await this.redis.command('DEL', key);
+          if (!sess) return;
+          const fields = [];
+          for (const [domain, map] of sess) {
+            for (const [cookieKey, c] of map) fields.push(`${domain}\n${cookieKey}`, JSON.stringify(c));
+          }
+          if (fields.length) {
+            await this.redis.command('HSET', key, ...fields);
+            await this.redis.command('EXPIRE', key, SESSION_TTL_SEC);
+          }
+        } catch {}
+      })();
+    }
   }
 
   _domainMap(sessionId, domain, create = false) {
@@ -133,6 +255,7 @@ class CookieJar {
       }
       map.set(parsed.key, parsed);
     }
+    this._persistSession(sessionId);
   }
 
   getHeader(sessionId, requestHost, requestPath = '/', isSecure = false) {
@@ -159,6 +282,8 @@ class CookieJar {
 
   clearSession(sessionId) {
     this.sessions.delete(sessionId);
+    this.loadedSessions.delete(sessionId);
+    this._persistSession(sessionId);
   }
 
   prune() {

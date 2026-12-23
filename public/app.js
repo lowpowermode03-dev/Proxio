@@ -234,6 +234,7 @@ function closeTab(id) {
   if (idx < 0) return;
   const [tab] = tabs.splice(idx, 1);
   clearInterval(tab.progressTimer);
+  clearTimeout(tab.loadTimer);
   if (tab.url) closedTabs.push({ url: tab.url, title: tab.title });
   if (closedTabs.length > 20) closedTabs.shift();
   tab.pane?.remove();
@@ -280,17 +281,48 @@ function scheduleSaveTabs() {
   }, 300);
 }
 
-/* ── Download page as .zip (Ctrl+S style) ── */
-function downloadPage(url) {
+/* ── Download page as .zip (Ctrl+S style) ──
+   Async: start a job, poll its progress, then fetch the finished zip.
+   Falls back to the synchronous GET if the job API is unavailable. */
+async function downloadPage(url) {
   const target = url || activeTab()?.url;
   if (!target) return;
-  const a = document.createElement('a');
-  a.href = `/api/download?u=${btoa(unescape(encodeURIComponent(target))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
-  a.download = '';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
   toast('Preparing download…');
+  try {
+    const start = await fetch('/api/download', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: target }),
+    });
+    if (!start.ok) throw new Error(`start failed (${start.status})`);
+    const { id } = await start.json();
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 500));
+      const poll = await fetch(`/api/download/${id}`);
+      if (!poll.ok) throw new Error(`status failed (${poll.status})`);
+      const job = await poll.json();
+      if (job.state === 'done') {
+        toast(job.filesCount ? `Downloaded ${job.filesCount} files` : 'Download ready');
+        const a = document.createElement('a');
+        a.href = `/api/download/${id}/file`;
+        a.download = job.filename || '';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return;
+      }
+      if (job.state === 'error') { toast(job.error || 'Download failed'); return; }
+      toast(`Downloading… ${job.filesDone}/${job.filesTotal || '?'} files`);
+    }
+  } catch {
+    // Legacy synchronous path.
+    const a = document.createElement('a');
+    a.href = `/api/download?u=${btoa(unescape(encodeURIComponent(target))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
 }
 function downloadCurrentPage() {
   const tab = activeTab();
@@ -344,6 +376,28 @@ function loadUrl(tab, target) {
   tab.iframe = iframe;
   iframe.addEventListener('load', () => onIframeLoad(tab));
   tab.pane.appendChild(iframe);
+  // If the page never signals load (hanging upstream, stalled stream),
+  // surface a "not responding" state with a reload affordance instead
+  // of an endless spinner.
+  clearTimeout(tab.loadTimer);
+  tab.loadTimer = setTimeout(() => {
+    if (!tab.loading) return;
+    tab.stuck = true;
+    if (!tab.pane.querySelector('.stuck-overlay')) {
+      const overlay = document.createElement('div');
+      overlay.className = 'stuck-overlay';
+      overlay.innerHTML = `<div class="stuck-box">
+        <p class="stuck-title">This page isn’t responding</p>
+        <p class="stuck-sub">The site may be slow, blocking the proxy, or stalled.</p>
+        <button class="btn primary" type="button">Reload page</button>
+      </div>`;
+      overlay.querySelector('button').addEventListener('click', () => {
+        tab.stuck = false;
+        loadUrl(tab, tab.history[tab.index] || tab.url);
+      });
+      tab.pane.appendChild(overlay);
+    }
+  }, 30000);
   if (tab.id === activeTabId) {
     $('#addressBar').value = target;
     $('#btnClearAddress').classList.remove('hidden');
@@ -351,6 +405,9 @@ function loadUrl(tab, target) {
   syncToolbar();
 }
 function onIframeLoad(tab) {
+  clearTimeout(tab.loadTimer);
+  tab.stuck = false;
+  tab.pane?.querySelector('.stuck-overlay')?.remove();
   stopProgress(tab);
   tab.loading = false;
   renderTabs();
@@ -385,6 +442,7 @@ function detectFavicon(tab) {
 function showHome(tab) {
   tab.url = null; tab.title = 'New Tab'; tab.loading = false; tab.iframe = null;
   clearInterval(tab.progressTimer);
+  clearTimeout(tab.loadTimer);
   tab.pane.innerHTML = homeHtml();
   wireHome(tab);
   renderTabs();
@@ -684,13 +742,16 @@ function submitShortcutDialog() {
    shortcuts (Ctrl/Meta/Alt) and typing in inputs are never relayed.
    Note: relayed events are synthetic (isTrusted === false), so games
    that refuse untrusted input still need the iframe focused. */
+let gameHintShown = false;
 function setGameMode(on) {
   gameMode = on !== undefined ? on : !gameMode;
   settings.gameMode = gameMode;
   saveSettings();
+  gameHintShown = false;
   document.body.classList.toggle('game-mode', gameMode);
   $('#btnGame')?.classList.toggle('on', gameMode);
   $('#btnGame')?.setAttribute('aria-pressed', String(gameMode));
+  $('#gameHint')?.classList.toggle('hidden', !gameMode);
   toast(gameMode ? 'Game mode on — all keys are relayed to the website' : 'Game mode off');
   if (gameMode) { try { activeTab()?.iframe?.focus(); } catch {} }
 }
@@ -699,8 +760,20 @@ function relayKeyEvent(e) {
   const t = document.activeElement;
   if ((t && /INPUT|TEXTAREA|SELECT/.test(t.tagName || '')) || t?.isContentEditable) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  const win = activeTab()?.iframe?.contentWindow;
+  const tab = activeTab();
+  const win = tab?.iframe?.contentWindow;
   if (!win) return;
+  // Relayed events are synthetic (isTrusted === false). If the iframe
+  // is not focused, many games ignore them entirely — surface the
+  // click-to-focus fallback instead of silently doing nothing.
+  if (document.activeElement !== tab.iframe) {
+    if (!gameHintShown) {
+      gameHintShown = true;
+      $('#gameHint')?.classList.remove('hidden');
+    }
+  } else {
+    $('#gameHint')?.classList.add('hidden');
+  }
   e.preventDefault();
   e.stopPropagation();
   try {
@@ -733,10 +806,27 @@ function wireEvents() {
   $('#btnPrivate').addEventListener('click', () => togglePrivate());
   $('#btnPrivateOff').addEventListener('click', () => togglePrivate(false));
   $('#btnGame').addEventListener('click', () => setGameMode());
+  // Page info: the lock/globe icon shows the actual upstream address
+  // (the address bar may show a search query or a stale value).
+  $('#addrIcon').addEventListener('click', () => {
+    const panel = $('#pageInfo');
+    if (!panel.hidden) { panel.hidden = true; return; }
+    const tab = activeTab();
+    if (!tab?.url) { toast('No page loaded yet'); return; }
+    $('#piUrl').textContent = tab.url;
+    $('#piOrigin').textContent = (() => { try { return new URL(tab.url).origin; } catch { return '—'; } })();
+    panel.hidden = false;
+  });
+  $('#btnCopyUrl').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('#piUrl').textContent); toast('Site address copied'); }
+    catch { toast('Copy failed'); }
+  });
   // Clicking the viewport in game mode hands focus to the website.
   $('#viewport').addEventListener('pointerdown', () => {
     if (gameMode) { try { activeTab()?.iframe?.focus(); } catch {} }
+    $('#gameHint')?.classList.add('hidden');
   });
+  $('#btnGameHintOff').addEventListener('click', () => $('#gameHint')?.classList.add('hidden'));
   // Always installed; no-ops unless game mode is on.
   ['keydown', 'keyup', 'keypress'].forEach((type) => document.addEventListener(type, relayKeyEvent, true));
   $('#btnHistory').addEventListener('click', openHistory);
@@ -746,6 +836,7 @@ function wireEvents() {
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#menu') && !e.target.closest('#btnMenu')) closeMenu();
     if (!e.target.closest('#pop') && !e.target.closest('#penBtn')) closePop();
+    if (!e.target.closest('#pageInfo') && !e.target.closest('#addrIcon')) $('#pageInfo').hidden = true;
     if (!e.target.closest('[data-eng-menu]') && !e.target.closest('[data-eng-btn]')) {
       $$('[data-eng-menu]').forEach((m) => m.hidden = true);
       $$('[data-eng-btn]').forEach((b) => b.setAttribute('aria-expanded', 'false'));

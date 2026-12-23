@@ -4,7 +4,7 @@ const path = require('node:path');
 const express = require('express');
 const config = require('./src/config');
 const { handleProxy, clearCookies, attachWebSocket } = require('./src/proxyHandler');
-const { handleDownload } = require('./src/download');
+const { handleDownload, startDownloadJob, downloadJobStatus, downloadJobFile } = require('./src/download');
 const { proxyRateLimit } = require('./src/rateLimit');
 
 function createApp() {
@@ -26,6 +26,11 @@ function createApp() {
 
   // Download a page + its assets as a .zip (Ctrl+S style).
   app.get('/api/download', proxyRateLimit, handleDownload);
+  // Async variant with progress: POST a job, poll its status, then
+  // fetch the finished zip from /api/download/:id/file.
+  app.post('/api/download', proxyRateLimit, express.json({ limit: '10kb' }), startDownloadJob);
+  app.get('/api/download/:id', proxyRateLimit, downloadJobStatus);
+  app.get('/api/download/:id/file', proxyRateLimit, downloadJobFile);
 
   // Static Proxio UI (public/). Index, styles, app.js, favicon.
   app.use(express.static(path.join(__dirname, 'public'), {

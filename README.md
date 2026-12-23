@@ -19,14 +19,21 @@ still be displayed when they permit proxied access.
   shim routes `fetch`, `XMLHttpRequest`, `WebSocket`, `window.open`,
   dynamic links/forms and injected elements through the proxy. JS bundles
   are served as-is and their runtime requests are intercepted by the shim.
+  **Web Workers and SharedWorkers are proxied too**: the shim wraps worker
+  construction with a blob bootstrap that reroutes worker `fetch` / XHR /
+  `importScripts` through `/proxy`, so WebGL/WebGPU games doing chunk
+  meshing or asset decoding in workers keep working — and WebAssembly
+  fetched from inside a worker works for free.
 - Back / Forward / Reload (becomes Stop while loading), loading progress bar,
-  address bar with lock/globe/search state, bookmarks bar, 3-dot menu
+  address bar with lock/globe/search state (click the icon for page
+  information: upstream address and origin), bookmarks bar, 3-dot menu
 - **Download page as .zip** (`Ctrl+S` or the 3-dot menu): fetches the page
   and its CSS/JS/images, rewrites them to local files, and downloads a zip
-  with `index.html` + `assets/`
+  with `index.html` + `assets/` — with a progress readout while it runs
 - Unlimited tabs (device permitting): switch, close, rename (double-click),
   middle-click to close, scroll to switch, per-tab history, favicons,
-  optional restore on reload
+  optional restore on reload; a tab that never responds shows a
+  “not responding” state with a reload button instead of an endless spinner
 - Compact monochrome chrome (IProxy-inspired): translucent blurred bars over
   a customizable background, 12px tabs, bordered circular icon buttons
 - Homepage: engine selector inside the search pill, draggable favicon
@@ -47,9 +54,19 @@ still be displayed when they permit proxied access.
   with private / loopback / link-local / CGNAT / metadata-IP blocking,
   validated-IP connection pinning, redirect re-validation, no embedded
   credentials, no proxying Proxio itself
-- Server-side, per-origin cookie isolation (cookies never leak to the browser)
-- Rate limiting, request timeouts, body / rewrite size limits
+- Server-side, per-origin cookie isolation (cookies never leak to the browser).
+  In-memory by default; `PROXIO_COOKIE_STORE=sqlite` keeps a local
+  write-through file, and `=redis` (with `PROXIO_REDIS_URL`) shares the jar
+  across instances
+- Rate limiting per client IP **and** per Proxio session (Redis-backed when
+  `PROXIO_REDIS_URL` is set), request timeouts, body / rewrite size limits
 - Optional shared access token (`PROXIO_ACCESS_TOKEN`)
+- Oversized HTML documents stream through a chunk-boundary-safe rewriter
+  instead of erroring; rewritten bodies are re-gzipped when the client
+  accepts gzip; `PROXIO_CROSS_ORIGIN_ISOLATION=true` opts into
+  COOP/COEP/CORP headers so SharedArrayBuffer / multithreaded WebGPU pages
+  can become cross-origin isolated (off by default — COEP blocks
+  subresources that are not CORP/CORS-ready)
 
 ## Quick start
 
@@ -76,10 +93,18 @@ Copy `.env.example` to `.env` (real environment variables take precedence):
 | `PROXIO_MAX_REWRITE_BYTES` | `5242880` | Max buffered/rewritten response |
 | `PROXIO_MAX_BODY_BYTES` | `10485760` | Max proxied request body |
 | `PROXIO_PROXY_RATE_LIMIT` | `600` | Proxy requests / window / IP |
+| `PROXIO_PROXY_SESSION_RATE_LIMIT` | `600` | Proxy requests / window / Proxio session (`0` disables) |
 | `PROXIO_RATE_WINDOW_MS` | `60000` | Rate-limit window |
 | `PROXIO_FORCE_ENGLISH` | `true` | Force `Accept-Language: en-US` upstream (prevents French Google) |
+| `PROXIO_CROSS_ORIGIN_ISOLATION` | `false` | Serve COOP/COEP/CORP for SharedArrayBuffer / multithreaded WebGPU |
+| `PROXIO_COOKIE_STORE` | `memory` | `memory` · `sqlite` · `redis` cookie-jar persistence |
+| `PROXIO_COOKIE_STORE_PATH` | `./data/proxio-cookies.db` | SQLite file (when `PROXIO_COOKIE_STORE=sqlite`) |
+| `PROXIO_REDIS_URL` | _(empty)_ | Shared Redis for rate limiting / cookie jar (`redis://` or `rediss://`) |
 | `PROXIO_ACCESS_TOKEN` | _(empty)_ | Optional shared token (`?t=…` once) |
 | `PROXIO_ALLOW_PRIVATE` | `false` | **Local testing only** — disables SSRF IP blocking |
+
+Invalid values (e.g. `PROXIO_TIMEOUT_MS=abc`) fall back to the default and
+print a warning at boot instead of failing silently.
 
 ## How it works
 
@@ -105,8 +130,16 @@ Browser ──► Proxio UI (public/) ──► /proxy?u=<base64url(target)>
 - Redirects are returned as proxied `Location` headers, so every hop is
   re-validated and the address bar follows (read back via
   `window.__PROXIO_PAGE_URL__`).
-- The cookie jar is in-memory per Proxio session (`proxio_sid`, HttpOnly).
-  Restarting the server clears sessions. Cookies are never logged.
+- The cookie jar is keyed by Proxio session (`proxio_sid`, HttpOnly).
+  In-memory by default, so restarting the server clears sessions;
+  `PROXIO_COOKIE_STORE=sqlite` or `=redis` persists it (see Configuration).
+  Cookies are never logged.
+- WebSocket handshakes go through `/proxy-ws` and inherit the session's
+  target cookies. Workers load through a proxied blob bootstrap (see
+  Features); service worker *registration* is refused in proxied pages
+  because a worker on the Proxio origin would intercept `fetch` below
+  the shim. Set `window.__proxioDebug = true` in a proxied page to surface
+  shim errors that are otherwise swallowed for safety.
 
 ## Project structure
 
@@ -117,8 +150,12 @@ src/ssrf.js            URL validation, IP blocking, DNS pinning
 src/proxyHandler.js    Fetch, redirect, cookie, rewrite, WebSocket proxy
 src/rewriter.js        HTML / CSS / SVG URL rewriting
 src/shim.js            Runtime shim injected into proxied pages
-src/cookies.js         Server-side per-origin cookie jar
-src/rateLimit.js       Fixed-window rate limiter
+src/cookies.js         Server-side per-origin cookie jar (memory/SQLite/Redis)
+src/rateLimit.js       Fixed-window rate limiter (per-IP + per-session, optional Redis)
+src/redis.js           Minimal dependency-free RESP client
+src/logger.js          Structured, redacted error logging
+src/download.js        "Download page as .zip" (sync + async jobs with progress)
+src/zip.js             Dependency-free ZIP writer
 public/index.html      Browser UI shell
 public/styles.css      Monochrome dark/light theme, translucent chrome
 public/app.js          Tabs, navigation, history, settings
@@ -184,9 +221,25 @@ Proxio is broad, not universal. Expect issues with:
   MFA, WebAuthn/passkeys and sites that bind sessions to the client IP or
   fingerprint will often fail.
 - **CORS / CSP in the page itself.** Same-origin proxies largely sidestep
-  CORS, but pages with strict CSP, service workers, or code that reads
-  `window.location` / `document.referrer` see the Proxio origin (the shim
-  exposes the real origin via `__PROXIO_ORIGIN__`).
+  CORS, but pages with strict CSP, or code that reads `window.location` /
+  `document.referrer` see the Proxio origin (the shim exposes the real
+  origin via `__PROXIO_ORIGIN__`). Service worker *registration* is
+  refused in proxied pages: a worker on the Proxio origin would intercept
+  `fetch` below the shim and bypass the proxy, so PWA/offline features
+  that depend on a service worker will not work here.
+- **WebSockets and workers.** WebSockets are proxied via `/proxy-ws`
+  (handshake + raw pipe, with the session's cookies). Classic and module
+  workers load through a proxied blob bootstrap, so worker `fetch`, XHR
+  and `importScripts` stay proxied. Module workers that nest relative
+  imports resolve those against the proxied URL, which can fail — use
+  absolute or import-mapped URLs. Import maps (`<script
+  type="importmap">`) and `<script type="module">` sources are rewritten;
+  a bare `import('relative/path')` inside a module script is resolved
+  against the Proxio origin and will not work. WebGPU itself makes no
+  network requests, but OffscreenCanvas workers fetch through the same
+  proxied bootstrap; `PROXIO_CROSS_ORIGIN_ISOLATION` is required for
+  `crossOriginIsolated` / SharedArrayBuffer, and is off by default
+  because COEP blocks subresources that lack CORP/CORS.
 - **DRM & media.** Widevine/FairPlay video (YouTube Premium, Netflix, etc.),
   signed URLs that expire, and download managers are unreliable.
 - **Anti-bot systems** (Cloudflare Turnstile, DataDome, …) may challenge

@@ -198,18 +198,116 @@ function rewriteWithMap(text, base, fromPath, toLocal, isCss) {
   return out;
 }
 
-async function runPool(items, size, fn) {
+async function runPool(items, size, fn, onDone) {
   const results = [];
   let cursor = 0;
   await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => {
     while (cursor < items.length) {
       const idx = cursor++;
       results[idx] = await fn(items[idx]);
+      if (onDone) onDone();
     }
   }));
   return results;
 }
 
+/**
+ * Build the zip for `decodedTarget`. Calls `onProgress({ filesDone,
+ * filesTotal, bytes })` as assets complete; filesTotal grows when
+ * pass 2 discovers CSS-referenced assets. Throws ProxyError on
+ * validation failures (SSRF, non-HTML, too large…).
+ */
+async function buildDownloadZip(decodedTarget, selfOrigin, onProgress = () => {}) {
+  const { url: target } = await validateAndResolve(decodedTarget, {
+    allowPrivate: config.allowPrivate,
+    selfOrigin,
+  });
+
+  const page = await fetchFollowingRedirects(target.href, { maxBytes: MAX_TOTAL_BYTES });
+  const contentType = String(page.headers['content-type'] || '');
+  if (!/text\/html|application\/xhtml\+xml/i.test(contentType)) {
+    throw new ProxyError('That URL does not return an HTML page to download.', 415);
+  }
+  if (page.status >= 400) {
+    throw new ProxyError(`The site returned HTTP ${page.status}.`, 502);
+  }
+
+  const baseUrl = page.finalUrl;
+  let assetUrls = [...collectFromHtml(page.body.toString('utf8'), baseUrl)];
+  // Also bundle the page favicon, when the site has one.
+  const faviconUrl = new URL('/favicon.ico', baseUrl).href;
+  if (!assetUrls.includes(faviconUrl)) assetUrls.push(faviconUrl);
+
+  const files = new Map(); // zipPath -> { data, url, type }
+  const fetched = new Map(); // absolute url -> zipPath
+  let totalBytes = page.body.length;
+  let filesDone = 0;
+  let filesTotal = assetUrls.length;
+
+  // Pass 1: fetch HTML-referenced assets. Pass 2: fetch CSS-referenced
+  // assets found in the CSS we just downloaded (one extra round).
+  const fetchedCss = [];
+  for (let pass = 0; pass < 2 && assetUrls.length; pass++) {
+    const todo = assetUrls.filter((u) => !fetched.has(u));
+    if (!todo.length) break;
+    assetUrls = [];
+    const outcomes = await runPool(todo.slice(0, MAX_FILES), CONCURRENCY, async (url) => {
+      try {
+        const upstreamRes = await fetchFollowingRedirects(url, { maxBytes: 10 * 1024 * 1024 });
+        if (upstreamRes.status >= 400) return null;
+        return { requested: url, url: upstreamRes.finalUrl, data: upstreamRes.body, type: String(upstreamRes.headers['content-type'] || '') };
+      } catch { return null; } // missing assets stay as original URLs
+    }, () => {
+      filesDone += 1;
+      onProgress({ filesDone, filesTotal, bytes: totalBytes });
+    });
+    for (const outcome of outcomes) {
+      if (!outcome) continue;
+      if (totalBytes + outcome.data.length > MAX_TOTAL_BYTES) continue;
+      totalBytes += outcome.data.length;
+      const path = localPathFor(outcome.url);
+      files.set(path, outcome);
+      // Map both the requested URL and the final (redirected) URL.
+      fetched.set(outcome.url, path);
+      if (outcome.requested) fetched.set(outcome.requested, path);
+      if (/text\/css/i.test(outcome.type)) fetchedCss.push({ url: outcome.url, body: outcome.data.toString('utf8') });
+    }
+    if (pass === 0) {
+      for (const css of fetchedCss) {
+        const found = new Set();
+        collectFromCss(css.body, css.url, found);
+        assetUrls.push(...found);
+      }
+      // filesTotal grows: CSS-referenced assets were unknown until now.
+      filesTotal += assetUrls.length;
+      onProgress({ filesDone, filesTotal, bytes: totalBytes });
+    }
+  }
+
+  const toLocal = (url) => {
+    const u = new URL(url);
+    // Map by exact URL, then by origin+pathname (redirected fetches).
+    if (fetched.has(url)) return fetched.get(url);
+    for (const [fetchedUrl, path] of fetched) {
+      try { if (new URL(fetchedUrl).pathname === u.pathname && new URL(fetchedUrl).origin === u.origin) return path; } catch {}
+    }
+    return null;
+  };
+
+  const rewrittenHtml = rewriteWithMap(page.body.toString('utf8'), baseUrl, 'index.html', toLocal, false);
+  const entries = [{ name: 'index.html', data: Buffer.from(rewrittenHtml, 'utf8') }];
+  for (const [path, outcome] of files) {
+    const data = /text\/css/i.test(outcome.type)
+      ? Buffer.from(rewriteWithMap(outcome.data.toString('utf8'), outcome.url, path, toLocal, true), 'utf8')
+      : outcome.data;
+    entries.push({ name: path, data });
+  }
+  const zip = createZip(entries);
+  const host = new URL(baseUrl).hostname.replace(/[^a-zA-Z0-9._-]/g, '_') || 'site';
+  return { zip, filename: `${host}.zip`, filesCount: entries.length, bytes: totalBytes };
+}
+
+/** Synchronous legacy handler: GET /api/download?u=… → the .zip. */
 async function handleDownload(req, res) {
   try {
     if (config.accessToken && req.query.t !== config.accessToken) {
@@ -217,94 +315,131 @@ async function handleDownload(req, res) {
     }
     const raw = decodeTarget(req);
     const selfOrigin = `${req.protocol}://${req.get('host')}`;
-    const { url: target } = await validateAndResolve(raw, { allowPrivate: config.allowPrivate, selfOrigin });
-
-    const page = await fetchFollowingRedirects(target.href, { maxBytes: MAX_TOTAL_BYTES });
-    const contentType = String(page.headers['content-type'] || '');
-    if (!/text\/html|application\/xhtml\+xml/i.test(contentType)) {
-      return res.status(415).json({ error: 'That URL does not return an HTML page to download.' });
-    }
-    if (page.status >= 400) {
-      return res.status(502).json({ error: `The site returned HTTP ${page.status}.` });
-    }
-
-    const baseUrl = page.finalUrl;
-    let assetUrls = [...collectFromHtml(page.body.toString('utf8'), baseUrl)];
-    // Also bundle the page favicon, when the site has one.
-    const faviconUrl = new URL('/favicon.ico', baseUrl).href;
-    if (!assetUrls.includes(faviconUrl)) assetUrls.push(faviconUrl);
-
-    const files = new Map(); // zipPath -> { data, url, type }
-    const fetched = new Map(); // absolute url -> zipPath
-    let totalBytes = page.body.length;
-
-    // Pass 1: fetch HTML-referenced assets. Pass 2: fetch CSS-referenced
-    // assets found in the CSS we just downloaded (one extra round).
-    const fetchedCss = [];
-    for (let pass = 0; pass < 2 && assetUrls.length; pass++) {
-      const todo = assetUrls.filter((u) => !fetched.has(u));
-      if (!todo.length) break;
-      assetUrls = [];
-      const outcomes = await runPool(todo.slice(0, MAX_FILES), CONCURRENCY, async (url) => {
-        try {
-          const res = await fetchFollowingRedirects(url, { maxBytes: 10 * 1024 * 1024 });
-          if (res.status >= 400) return null;
-          return { requested: url, url: res.finalUrl, data: res.body, type: String(res.headers['content-type'] || '') };
-        } catch { return null; } // missing assets stay as original URLs
-      });
-      for (const outcome of outcomes) {
-        if (!outcome) continue;
-        if (totalBytes + outcome.data.length > MAX_TOTAL_BYTES) continue;
-        totalBytes += outcome.data.length;
-        const path = localPathFor(outcome.url);
-        files.set(path, outcome);
-        // Map both the requested URL and the final (redirected) URL.
-        fetched.set(outcome.url, path);
-        if (outcome.requested) fetched.set(outcome.requested, path);
-        if (/text\/css/i.test(outcome.type)) fetchedCss.push({ url: outcome.url, body: outcome.data.toString('utf8') });
-      }
-      if (pass === 0) {
-        for (const css of fetchedCss) {
-          const found = new Set();
-          collectFromCss(css.body, css.url, found);
-          assetUrls.push(...found);
-        }
-      }
-    }
-
-    const toLocal = (url) => {
-      const u = new URL(url);
-      // Map by exact URL, then by origin+pathname (redirected fetches).
-      if (fetched.has(url)) return fetched.get(url);
-      for (const [fetchedUrl, path] of fetched) {
-        try { if (new URL(fetchedUrl).pathname === u.pathname && new URL(fetchedUrl).origin === u.origin) return path; } catch {}
-      }
-      return null;
-    };
-
-    const rewrittenHtml = rewriteWithMap(page.body.toString('utf8'), baseUrl, 'index.html', toLocal, false);
-    const entries = [{ name: 'index.html', data: Buffer.from(rewrittenHtml, 'utf8') }];
-    for (const [path, outcome] of files) {
-      const data = /text\/css/i.test(outcome.type)
-        ? Buffer.from(rewriteWithMap(outcome.data.toString('utf8'), outcome.url, path, toLocal, true), 'utf8')
-        : outcome.data;
-      entries.push({ name: path, data });
-    }
-    const zip = createZip(entries);
-    const host = new URL(baseUrl).hostname.replace(/[^a-zA-Z0-9._-]/g, '_') || 'site';
+    const { zip, filename, filesCount } = await buildDownloadZip(raw, selfOrigin);
     res.set({
       'Content-Type': 'application/zip',
-      'Content-Disposition': `attachment; filename="${host}.zip"`,
-      'X-Proxio-Downloaded-Files': String(entries.length),
+      'Content-Disposition': `attachment; filename="${filename}"`,
+      'X-Proxio-Downloaded-Files': String(filesCount),
       'X-Proxio-Proxy': '1',
     });
     res.end(zip);
   } catch (err) {
     if (res.headersSent) return res.destroy();
     if (err instanceof ProxyError) return res.status(err.status).json({ error: err.message });
-    console.error('[Proxio] download error:', err);
+    console.error('[Proxio] download error:', err.message || err);
     return res.status(502).json({ error: err.message || 'Download failed.' });
   }
 }
 
-module.exports = { handleDownload };
+// ── Async jobs with progress ────────────────────────────────────────────
+// POST /api/download { url } starts a job; GET /api/download/:id polls
+// progress; GET /api/download/:id/file returns the zip. Jobs are held
+// in memory for config.downloadJobTtlMs (bounded by
+// config.downloadJobsMax), which is enough for a user clicking
+// through in the same session.
+const jobs = new Map();
+
+function pruneJobs() {
+  const cutoff = Date.now() - config.downloadJobTtlMs;
+  for (const [id, job] of jobs) {
+    if (job.finishedAt && job.finishedAt < cutoff) jobs.delete(id);
+  }
+  while (jobs.size > config.downloadJobsMax) {
+    const oldest = jobs.values().next().value;
+    if (!oldest) break;
+    jobs.delete(oldest.id);
+  }
+}
+
+function startDownloadJob(req, res) {
+  try {
+    if (config.accessToken) {
+      const supplied = req.query.t || req.headers['x-proxio-token'];
+      if (supplied !== config.accessToken) {
+        return res.status(403).json({ error: 'This Proxio instance requires an access token (?t=…).' });
+      }
+    }
+    const body = req.body || {};
+    const raw = typeof body.url === 'string' ? body.url : null;
+    if (!raw) return res.status(400).json({ error: 'Missing "url" in request body.' });
+    let decoded;
+    try {
+      decoded = fromBase64Url(raw);
+      if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(decoded)) decoded = raw;
+    } catch {
+      decoded = raw;
+    }
+    const id = crypto.randomBytes(8).toString('hex');
+    const job = {
+      id,
+      state: 'working',
+      filesDone: 0,
+      filesTotal: 0,
+      bytes: 0,
+      filename: null,
+      filesCount: 0,
+      error: null,
+      zip: null,
+      startedAt: Date.now(),
+      finishedAt: null,
+    };
+    jobs.set(id, job);
+    pruneJobs();
+    const selfOrigin = `${req.protocol}://${req.get('host')}`;
+    // Fire and forget: the caller polls /api/download/:id.
+    buildDownloadZip(decoded, selfOrigin, (progress) => {
+      job.filesDone = progress.filesDone;
+      job.filesTotal = progress.filesTotal;
+      job.bytes = progress.bytes;
+    }).then(
+      (result) => {
+        job.state = 'done';
+        job.zip = result.zip;
+        job.filename = result.filename;
+        job.filesCount = result.filesCount;
+        job.bytes = result.bytes;
+        job.finishedAt = Date.now();
+      },
+      (err) => {
+        job.state = 'error';
+        job.error = err instanceof ProxyError ? err.message : 'Download failed.';
+        job.finishedAt = Date.now();
+      },
+    );
+    return res.status(202).json({ id });
+  } catch (err) {
+    console.error('[Proxio] download job error:', err.message || err);
+    return res.status(502).json({ error: err.message || 'Download failed.' });
+  }
+}
+
+function downloadJobStatus(req, res) {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Download job not found or expired.' });
+  return res.json({
+    id: job.id,
+    state: job.state,
+    filesDone: job.filesDone,
+    filesTotal: job.filesTotal,
+    bytes: job.bytes,
+    filename: job.filename,
+    filesCount: job.filesCount,
+    error: job.error,
+  });
+}
+
+function downloadJobFile(req, res) {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Download job not found or expired.' });
+  if (job.state === 'working') return res.status(409).json({ error: 'Download is still being prepared.' });
+  if (job.state === 'error') return res.status(502).json({ error: job.error || 'Download failed.' });
+  res.set({
+    'Content-Type': 'application/zip',
+    'Content-Disposition': `attachment; filename="${job.filename}"`,
+    'X-Proxio-Downloaded-Files': String(job.filesCount),
+    'X-Proxio-Proxy': '1',
+  });
+  res.end(job.zip);
+}
+
+module.exports = { handleDownload, buildDownloadZip, startDownloadJob, downloadJobStatus, downloadJobFile };

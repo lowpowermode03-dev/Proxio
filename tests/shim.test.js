@@ -1,0 +1,240 @@
+'use strict';
+
+// Runtime tests for the injected shim (src/shim.js). The shim is a string
+// of browser code; here it runs inside a vm context with minimal browser
+// stubs so we can assert that fetch / WebSocket / Worker / etc. really
+// get rewritten — a ReferenceError inside a try/catch (like the old
+// `ORIGIN` bug) would otherwise fail silently and never show up in a test.
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const { SHIM } = require('../src/shim');
+const { fromBase64Url } = require('../src/rewriter');
+
+function makeContext() {
+  const state = {
+    fetchCalls: [],
+    wsCalls: [],
+    workerCalls: [],
+    sharedWorkerCalls: [],
+    esCalls: [],
+    openCalls: [],
+    beaconCalls: [],
+    xhrOpenCalls: [],
+    blobs: [],
+    warnings: [],
+    handlers: {},
+  };
+
+  function FakeWebSocket() {
+    state.wsCalls.push([...arguments]);
+    return { fake: true };
+  }
+  function FakeWorker(url, opts) {
+    state.workerCalls.push([url, opts]);
+    return { fake: true };
+  }
+  function FakeSharedWorker(url, opts) {
+    state.sharedWorkerCalls.push([url, opts]);
+    return { fake: true };
+  }
+  function FakeEventSource(url, init) {
+    state.esCalls.push([url, init]);
+    return { fake: true };
+  }
+  function FakeRequest(url) {
+    this.url = String(url);
+  }
+  function FakeBlob(parts, opts) {
+    const blob = { parts: [...parts], type: opts && opts.type };
+    state.blobs.push(blob);
+    return blob;
+  }
+  function FakeXHR() {}
+  FakeXHR.prototype.open = function () {
+    state.xhrOpenCalls.push([...arguments]);
+  };
+  function FakeMutationObserver() {
+    this.observe = () => {};
+  }
+
+  const sandbox = {
+    console: { warn: (...args) => state.warnings.push(args) },
+    setTimeout,
+    clearTimeout,
+    URL: class extends URL {
+      static createObjectURL(blob) {
+        return `blob:mock-${state.blobs.length}`;
+      }
+    },
+    Request: FakeRequest,
+    Blob: FakeBlob,
+    MutationObserver: FakeMutationObserver,
+    XMLHttpRequest: FakeXHR,
+    WebSocket: FakeWebSocket,
+    Worker: FakeWorker,
+    SharedWorker: FakeSharedWorker,
+    EventSource: FakeEventSource,
+    sessionStorage: { getItem: () => null },
+    location: {
+      href: 'http://proxio.test/proxy?u=abc',
+      origin: 'http://proxio.test',
+      host: 'proxio.test',
+    },
+    document: {
+      addEventListener: (type, fn) => { (state.handlers[type] ||= []).push(fn); },
+      documentElement: {},
+      body: { appendChild() {} },
+    },
+    navigator: {
+      sendBeacon: (url, data) => { state.beaconCalls.push([url, data]); return true; },
+      serviceWorker: { register: () => Promise.resolve({}) },
+    },
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+    // Matches the legacy unescape() byte mapping the shim relies on.
+    unescape: (s) => s.replace(/%([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))),
+    encodeURIComponent,
+    decodeURIComponent,
+    FormData: class {},
+    URLSearchParams,
+    Promise,
+    Error,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  sandbox.__PROXIO_PAGE_URL__ = 'https://example.com/page';
+  sandbox.__PROXIO_ORIGIN__ = 'https://example.com';
+
+  sandbox.fetch = (input, init) => {
+    state.fetchCalls.push([input, init]);
+    return Promise.resolve({ ok: true });
+  };
+  sandbox.open = (url, ...rest) => {
+    state.openCalls.push([url, ...rest]);
+    return null;
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(SHIM, sandbox, { filename: 'shim.js' });
+  return { sandbox, state };
+}
+
+function decodeProxyUrl(u) {
+  const m = String(u).match(/\?u=([A-Za-z0-9_-]+)/);
+  assert.ok(m, `not a proxied URL: ${u}`);
+  return fromBase64Url(m[1]);
+}
+
+describe('shim runtime', () => {
+  it('rewrites fetch() through /proxy', async () => {
+    const { sandbox, state } = makeContext();
+    await sandbox.fetch('/api/data');
+    assert.match(String(state.fetchCalls[0][0]), /^\/proxy\?u=/);
+    assert.equal(decodeProxyUrl(state.fetchCalls[0][0]), 'https://example.com/api/data');
+
+    await sandbox.fetch('https://other.example/x?q=1');
+    assert.equal(decodeProxyUrl(state.fetchCalls[1][0]), 'https://other.example/x?q=1');
+  });
+
+  it('rewrites Request objects in fetch()', async () => {
+    const { sandbox, state } = makeContext();
+    await sandbox.fetch(new sandbox.Request('/abs'));
+    assert.equal(decodeProxyUrl(state.fetchCalls[0][0].url), 'https://example.com/abs');
+  });
+
+  it('rewrites XHR open()', () => {
+    const { sandbox, state } = makeContext();
+    new sandbox.XMLHttpRequest().open('GET', '/api');
+    assert.equal(decodeProxyUrl(state.xhrOpenCalls[0][1]), 'https://example.com/api');
+  });
+
+  it('rewrites WebSocket to /proxy-ws (the ORIGIN ReferenceError bug)', () => {
+    const { sandbox, state } = makeContext();
+    new sandbox.WebSocket('wss://game.example/chat');
+    assert.equal(state.wsCalls.length, 1);
+    assert.match(state.wsCalls[0][0], /^\/proxy-ws\?u=/);
+    assert.equal(decodeProxyUrl(state.wsCalls[0][0]), 'wss://game.example/chat');
+
+    new sandbox.WebSocket('ws://example.com/socket', ['json']);
+    assert.equal(decodeProxyUrl(state.wsCalls[1][0]), 'ws://example.com/socket');
+    assert.deepEqual(state.wsCalls[1][1], ['json']);
+
+    // Static constants survive the override.
+    assert.equal(sandbox.WebSocket.OPEN, 1);
+  });
+
+  it('rewrites EventSource and sendBeacon', () => {
+    const { sandbox, state } = makeContext();
+    new sandbox.EventSource('/events');
+    assert.equal(decodeProxyUrl(state.esCalls[0][0]), 'https://example.com/events');
+    sandbox.navigator.sendBeacon('/ping', 'x');
+    assert.equal(decodeProxyUrl(state.beaconCalls[0][0]), 'https://example.com/ping');
+  });
+
+  it('rewrites window.open', () => {
+    const { sandbox, state } = makeContext();
+    sandbox.open('https://example.com/new');
+    assert.equal(decodeProxyUrl(state.openCalls[0][0]), 'https://example.com/new');
+  });
+
+  it('blocks service worker registration', async () => {
+    const { sandbox } = makeContext();
+    await assert.rejects(() => sandbox.navigator.serviceWorker.register('/sw.js'), /disabled in proxied pages/);
+  });
+
+  it('wraps Worker with a blob bootstrap that loads the proxied script', () => {
+    const { sandbox, state } = makeContext();
+    new sandbox.Worker('/worker.js');
+    assert.equal(state.workerCalls.length, 1);
+    assert.match(state.workerCalls[0][0], /^blob:/, 'worker must not load the original path directly');
+    const src = state.blobs[0].parts.join('');
+    assert.match(src, /self\.fetch/, 'bootstrap overrides worker fetch');
+    assert.match(src, /self\.importScripts/, 'bootstrap overrides importScripts');
+    const m = src.match(/importScripts\("(https?:\/\/[^"]+)"\)/);
+    assert.ok(m, 'bootstrap importScripts()s the proxied script');
+    assert.equal(decodeProxyUrl(m[1]), 'https://example.com/worker.js');
+    assert.match(src, /__PAGE__\s*=\s*"https:\/\/example\.com\/page"/);
+  });
+
+  it('module workers get a dynamic-import bootstrap', () => {
+    const { sandbox, state } = makeContext();
+    new sandbox.Worker('/mod.js', { type: 'module' });
+    assert.match(state.workerCalls[0][0], /^blob:/);
+    const src = state.blobs[0].parts.join('');
+    assert.match(src, /import\("https?:\/\//, 'module bootstrap dynamic-imports the proxied script');
+    assert.ok(!src.includes('importScripts('), 'module workers have no importScripts');
+  });
+
+  it('passes blob: worker URLs through untouched', () => {
+    const { sandbox, state } = makeContext();
+    new sandbox.Worker('blob:http://proxio.test/abc');
+    assert.equal(state.workerCalls[0][0], 'blob:http://proxio.test/abc');
+    assert.equal(state.blobs.length, 0);
+  });
+
+  it('wraps SharedWorker the same way', () => {
+    const { sandbox, state } = makeContext();
+    new sandbox.SharedWorker('/shared.js', { name: 'shared' });
+    assert.match(state.sharedWorkerCalls[0][0], /^blob:/);
+    assert.equal(state.sharedWorkerCalls[0][1].name, 'shared');
+  });
+
+  it('logs caught errors only when __proxioDebug is set', () => {
+    const { sandbox, state } = makeContext();
+    // A URL that makes `new URL` throw inside proxWs.
+    new sandbox.WebSocket('http://exa mple');
+    assert.equal(state.warnings.length, 0, 'quiet by default');
+    sandbox.__proxioDebug = true;
+    new sandbox.WebSocket('http://exa mple');
+    assert.ok(state.warnings.length > 0, 'debug flag surfaces swallowed errors');
+  });
+
+  it('leaves data: and fragment URLs alone', async () => {
+    const { sandbox, state } = makeContext();
+    await sandbox.fetch('data:text/plain,hi');
+    assert.equal(state.fetchCalls[0][0], 'data:text/plain,hi');
+    await sandbox.fetch('#frag');
+    assert.equal(state.fetchCalls[1][0], '#frag');
+  });
+});

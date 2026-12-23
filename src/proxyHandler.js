@@ -10,9 +10,15 @@ const zlib = require('node:zlib');
 const config = require('./config');
 const { ProxyError, validatedLookup, validateAndResolve } = require('./ssrf');
 const { CookieJar } = require('./cookies');
-const { fromBase64Url, proxyUrl, contentTypeKind, rewriteBody } = require('./rewriter');
+const { getRedisClient } = require('./redis');
+const { logError } = require('./logger');
+const { fromBase64Url, proxyUrl, contentTypeKind, rewriteBody, HtmlStreamRewriter } = require('./rewriter');
 
-const jar = new CookieJar();
+const jar = new CookieJar({
+  store: config.cookieStore,
+  path: config.cookieStorePath,
+  redis: getRedisClient(),
+});
 setInterval(() => jar.prune(), 60_000).unref?.();
 
 // Reuse upstream connections: a page makes dozens of sub-resource
@@ -272,6 +278,23 @@ function fetchUpstream({ method, target, headers, body }) {
   });
 }
 
+/** Stream an HTML document through HtmlStreamRewriter (see rewriter.js). */
+function streamHtml(res, status, outHeaders, upstream, baseUrl, req) {
+  const rw = new HtmlStreamRewriter(baseUrl, (u) => proxyUrl(u, req.query.t || ''));
+  res.writeHead(status, outHeaders);
+  upstream.on('data', (chunk) => {
+    const out = rw.write(chunk);
+    if (out) res.write(out);
+  });
+  upstream.on('end', () => {
+    const tail = rw.end();
+    if (tail) res.write(tail);
+    res.end();
+  });
+  upstream.on('error', () => res.destroy());
+  res.on('close', () => { if (!res.writableEnded) upstream.destroy(); });
+}
+
 async function handleProxy(req, res) {
   const isDocument =
     req.headers['sec-fetch-dest'] === 'document' ||
@@ -286,6 +309,7 @@ async function handleProxy(req, res) {
     });
 
     const sessionId = getSessionId(req, res);
+    await jar.ensureLoaded(sessionId); // rehydrate from Redis if needed
     const body = req.method === 'GET' || req.method === 'HEAD' ? null : await readBody(req);
 
     const headers = buildUpstreamHeaders(req, target, selfOrigin);
@@ -345,6 +369,20 @@ async function handleProxy(req, res) {
     outHeaders['x-proxio-origin'] = target.origin;
     outHeaders['x-proxio-final-url'] = target.href;
 
+    // Cross-Origin Isolation (opt-in via PROXIO_CROSS_ORIGIN_ISOLATION):
+    // upstream COOP/COEP/CORP were stripped above so proxied pages can
+    // render at all. When enabled, Proxio substitutes its own isolation
+    // policy instead: documents get COOP same-origin + COEP require-corp
+    // (enabling SharedArrayBuffer / multithreaded WebGPU), and every
+    // response — documents and subresources alike — gets CORP
+    // cross-origin, which is what COEP requires of subresources.
+    // Default stays off because COEP blocks subresources without CORP/CORS.
+    if (config.crossOriginIsolation) {
+      outHeaders['cross-origin-opener-policy'] = 'same-origin';
+      outHeaders['cross-origin-embedder-policy'] = 'require-corp';
+      outHeaders['cross-origin-resource-policy'] = 'cross-origin';
+    }
+
     if (!shouldBuffer) {
       res.writeHead(status, outHeaders);
       upstream.pipe(res);
@@ -354,28 +392,72 @@ async function handleProxy(req, res) {
       return;
     }
 
-    // Buffered, rewritable response (HTML / CSS / SVG).
+    // Buffered, rewritable response (HTML / CSS / SVG). Documents that
+    // exceed the rewrite buffer stream through HtmlStreamRewriter
+    // instead of erroring, so large pages still load progressively.
+    // Streaming only applies to uncompressed HTML: compressed bodies
+    // are decompressed before rewriting in the buffered path.
+    const enc = String(upstream.headers['content-encoding'] || '').toLowerCase();
+    const canStream = kind === 'html' && (!enc || enc === 'identity');
+    const declared = parseInt(upstream.headers['content-length'], 10);
+    if (canStream && Number.isFinite(declared) && declared > config.maxRewriteBytes) {
+      delete outHeaders['content-length'];
+      delete outHeaders['content-encoding'];
+      streamHtml(res, status, outHeaders, upstream, target.href, req);
+      return;
+    }
+
     const chunks = [];
     let size = 0;
     let tooBig = false;
+    let streamed = false;
+    const enterStreaming = () => {
+      if (streamed) return;
+      streamed = true;
+      const rw = new HtmlStreamRewriter(target.href, (u) => proxyUrl(u, req.query.t || ''));
+      // Headers have not been sent yet (we buffered first), so
+      // switching modes here is safe: replay the buffered prefix
+      // through the rewriter, then pipe the rest through it.
+      delete outHeaders['content-length'];
+      delete outHeaders['content-encoding'];
+      res.writeHead(status, outHeaders);
+      for (const c of chunks) {
+        const out = rw.write(c);
+        if (out) res.write(out);
+      }
+      upstream.on('data', (chunk) => {
+        const out = rw.write(chunk);
+        if (out) res.write(out);
+      });
+      upstream.once('end', () => {
+        const tail = rw.end();
+        if (tail) res.write(tail);
+        res.end();
+      });
+      upstream.on('error', () => res.destroy());
+      res.on('close', () => { if (!res.writableEnded) upstream.destroy(); });
+    };
     upstream.on('data', (chunk) => {
-      if (tooBig) return;
+      if (streamed || tooBig) return;
       size += chunk.length;
       if (size > config.maxRewriteBytes) {
-        tooBig = true;
+        if (canStream) {
+          chunks.push(chunk);
+          enterStreaming();
+        } else {
+          tooBig = true;
+        }
         return;
       }
       chunks.push(chunk);
     });
     upstream.on('error', (err) => {
+      if (streamed) return res.destroy();
       if (!res.headersSent) errorPage(res, 502, 'Connection failed', err.message, { isDocument });
     });
     upstream.on('end', () => {
-      if (res.headersSent || res.writableEnded) return;
+      if (streamed || tooBig || res.headersSent || res.writableEnded) return;
       if (tooBig) {
-        // Too large to rewrite safely: stream-style raw passthrough of the
-        // headers (body already consumed, so return an explanatory error
-        // rather than a truncated document).
         return errorPage(
           res,
           502,
@@ -394,15 +476,31 @@ async function handleProxy(req, res) {
       }
       delete outHeaders['content-length'];
       delete outHeaders['content-encoding'];
+      // Re-compress rewritten bodies for clients that accept gzip. The
+      // upstream was asked for identity so rewriting is safe; sending
+      // the rewritten page back gzipped keeps load times close to the
+      // unproxied case on slow connections. Small bodies stay identity.
+      let payload = rewritten;
+      if (/gzip/i.test(String(req.headers['accept-encoding'] || '')) && Buffer.byteLength(rewritten) > 1024) {
+        try {
+          payload = zlib.gzipSync(rewritten);
+          outHeaders['content-encoding'] = 'gzip';
+          outHeaders['vary'] = 'Accept-Encoding';
+        } catch {
+          // fall through with the uncompressed body
+        }
+      }
       res.writeHead(status, outHeaders);
-      res.end(rewritten);
+      res.end(payload);
     });
   } catch (err) {
     if (res.headersSent) return res.destroy();
     if (err instanceof ProxyError) {
       return errorPage(res, err.status, err.status >= 500 ? 'Could not load page' : 'Blocked by Proxio', err.message, { isDocument });
     }
-    console.error('[Proxio] proxy error:', err);
+    // Structured, redacted: never log request/response fragments raw.
+    // Deliberately no target URL — query strings can carry auth tokens.
+    logError('proxy_error', err, { status: err.status || 502 });
     return errorPage(res, 502, 'Could not load page', err.message || 'Unknown proxy error.', { isDocument });
   }
 }

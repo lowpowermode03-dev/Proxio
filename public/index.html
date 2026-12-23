@@ -6,7 +6,7 @@
   <meta name="description" content="Proxio — a proxy-backed browser. Pages load through the Proxio server.">
   <title>Proxio</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css?v=8">
+  <link rel="stylesheet" href="/styles.css?v=9">
 </head>
 <body>
   <!-- Splash: shown on every load, fades out automatically. -->
@@ -104,6 +104,25 @@
       <button id="btnPrivateOff">Turn off</button>
     </div>
 
+    <div id="gameHint" class="hidden" role="status">
+      <svg class="ic"><use href="#i-game"/></svg>
+      <span>Game mode relays keys, but some games only accept input from a focused frame. Click the game if controls don’t respond.</span>
+      <button id="btnGameHintOff" aria-label="Dismiss hint">✕</button>
+    </div>
+
+    <div id="pageInfo" class="page-info" hidden role="dialog" aria-label="Page information">
+      <h3>Page information</h3>
+      <dl>
+        <dt>Site address</dt>
+        <dd id="piUrl">—</dd>
+        <dt>Origin</dt>
+        <dd id="piOrigin">—</dd>
+        <dt>Loaded via</dt>
+        <dd>Proxio server proxy</dd>
+      </dl>
+      <button class="btn" id="btnCopyUrl">Copy site address</button>
+    </div>
+
     <div id="loadingBar"><span></span></div>
 
     <!-- One pane per tab -->
@@ -177,6 +196,6 @@
   </dialog>
 
   <div id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=8"></script>
+  <script src="/app.js?v=9"></script>
 </body>
 </html>

@@ -123,6 +123,34 @@ function rewriteHtml(html, baseUrl, makeProxyUrl = proxyUrl, opts = {}) {
   // original page URL server-side instead.
   out = out.replace(/<base\b[^>]*>/gi, '');
 
+  // Import maps: rewrite the URL *values* inside the JSON so
+  // "three" -> "https://cdn/…/three.module.js" resolves through the
+  // proxy instead of the Proxio origin. Keys are bare specifiers and
+  // are left alone; nested `scopes` objects are walked too.
+  out = out.replace(
+    /<script\b[^>]*type\s*=\s*["']importmap["'][^>]*>([\s\S]*?)<\/script\s*>/gi,
+    (m, json) => {
+      try {
+        const map = JSON.parse(json);
+        const walk = (obj) => {
+          if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+          for (const key of Object.keys(obj)) {
+            const v = obj[key];
+            if (typeof v === 'string' && /(?:^https?:)?\/|^\.\//.test(v)) {
+              obj[key] = rewriteRef(baseUrl, v, makeProxyUrl);
+            } else if (v && typeof v === 'object') {
+              walk(v);
+            }
+          }
+        };
+        walk(map);
+        return m.replace(json, JSON.stringify(map));
+      } catch {
+        return m; // malformed import map: pass through untouched
+      }
+    },
+  );
+
   // Shield <textarea> and <title> bodies: they are raw text, so anything
   // inside them must pass through byte-for-byte.
   const rawBlocks = [];
@@ -162,6 +190,213 @@ function rewriteHtml(html, baseUrl, makeProxyUrl = proxyUrl, opts = {}) {
   return out;
 }
 
+// ── Streaming HTML rewriter ──────────────────────────────────────────────
+// For documents larger than the rewrite buffer, pages stream through
+// this state machine instead of being rejected. Only an incomplete
+// construct is ever held back: complete tags are rewritten as they
+// complete, and raw-text element bodies (<script>, <style>, <textarea>,
+// <title>) are held until their closing tag arrives so script bodies
+// are never rewritten. Holdback is a fixed few bytes around closing
+// tags, so a `</script>` split across chunk boundaries still matches.
+const RAW_TAGS = new Set(['script', 'style', 'textarea', 'title']);
+
+class HtmlStreamRewriter {
+  constructor(baseUrl, makeProxyUrl = proxyUrl) {
+    this.base = baseUrl;
+    this.makeProxyUrl = makeProxyUrl;
+    this.pending = '';
+    this.rawTag = null; // current raw-text element, or null in markup mode
+    this.shimPending = true;
+    this.htmlHeld = false; // a leading <html> tag held while waiting for <head>
+    this.held = []; // output held until the shim injection point is decided
+    this.done = false;
+  }
+
+  _emit(out) {
+    if (this.shimPending) {
+      this.held.push(out);
+      return '';
+    }
+    return out;
+  }
+
+  _flushHeld() {
+    const out = this.held.join('');
+    this.held = [];
+    return out;
+  }
+
+  /** Find the index of the `>` ending a tag, respecting quotes. -1 if incomplete. */
+  static _tagEnd(s) {
+    let quote = null;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (quote) {
+        if (c === quote) quote = null;
+      } else if (c === '"' || c === "'") quote = c;
+      else if (c === '>') return i;
+    }
+    return -1;
+  }
+
+  // Decide where the shim markers go, matching rewriteHtml: after
+  // <head> when there is one. A leading <html> tag is held for one
+  // tag so a following <head> still gets the injection; anything else
+  // gets the markers prepended before it.
+  _maybeInject(tag, isOpening) {
+    if (!this.shimPending || !isOpening) return null;
+    const name = tag.slice(1).match(/^[a-zA-Z][a-zA-Z0-9-]*/)?.[0].toLowerCase();
+    if (!name || name.startsWith('!') || name.startsWith('?')) return null;
+    const marker = `<script>window.__PROXIO_ORIGIN__=${JSON.stringify(new URL(this.base).origin)};window.__PROXIO_PAGE_URL__=${JSON.stringify(this.base)};</script><script>${SHIM}</script>`;
+    if (name === 'head') {
+      this.shimPending = false;
+      return { mode: 'after', marker };
+    }
+    if (name === 'html' && !this.htmlHeld) {
+      this.htmlHeld = true;
+      return { mode: 'hold' };
+    }
+    this.shimPending = false;
+    return { mode: 'before', marker };
+  }
+
+  write(chunk) {
+    if (this.done) return '';
+    this.pending += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    let out = '';
+    for (;;) {
+      if (this.rawTag) {
+        const closeRe = new RegExp(`</${this.rawTag}\\s*>`, 'i');
+        const m = this.pending.match(closeRe);
+        if (!m) {
+          if (this.rawTag === 'style') {
+            // <style> bodies must be collected whole before
+            // rewriteCssUrls runs; emitting early would bypass it.
+            // Cap the hold so a malformed document cannot buffer
+            // without bound.
+            if (this.pending.length > 1024 * 1024) {
+              out += this._emit(this.pending);
+              this.pending = '';
+              this.rawTag = null;
+            }
+            break;
+          }
+          // Not closed yet: emit everything except a holdback long
+          // enough to catch a closing tag straddling the next chunk.
+          // (Script/textarea/title bodies are verbatim, so early
+          // emission is safe.)
+          const hold = Math.min(16, this.pending.length);
+          out += this._emit(this.pending.slice(0, this.pending.length - hold));
+          this.pending = this.pending.slice(this.pending.length - hold);
+          break;
+        }
+        const body = this.pending.slice(0, m.index);
+        const closing = m[0];
+        const isStyle = this.rawTag === 'style';
+        this.rawTag = null;
+        out += this._emit(isStyle ? rewriteCssUrls(body, this.base, this.makeProxyUrl) : body);
+        out += this._emit(closing);
+        this.pending = this.pending.slice(m.index + closing.length);
+        continue;
+      }
+
+      const lt = this.pending.indexOf('<');
+      if (lt === -1) {
+        out += this._emit(this.pending);
+        this.pending = '';
+        break;
+      }
+      if (lt > 0) {
+        out += this._emit(this.pending.slice(0, lt));
+        this.pending = this.pending.slice(lt);
+        continue;
+      }
+      // pending starts with '<'
+      if (this.pending.startsWith('<!--')) {
+        const end = this.pending.indexOf('-->');
+        if (end === -1) break; // wait for the rest of the comment
+        out += this._emit(this.pending.slice(0, end + 3));
+        this.pending = this.pending.slice(end + 3);
+        continue;
+      }
+      if (this.pending.length < 2) break; // need more bytes to classify
+      const c2 = this.pending[1];
+      if (c2 === '!' || c2 === '?') {
+        // Doctype / declaration / PI: emit verbatim once complete.
+        const end = HtmlStreamRewriter._tagEnd(this.pending);
+        if (end === -1) break;
+        out += this._emit(this.pending.slice(0, end + 1));
+        this.pending = this.pending.slice(end + 1);
+        continue;
+      }
+      const nameMatch = this.pending.match(/^<\/?([a-zA-Z][a-zA-Z0-9-]*)/);
+      if (!nameMatch) break; // stray '<' — wait for more
+      const tagName = nameMatch[1].toLowerCase();
+      const end = HtmlStreamRewriter._tagEnd(this.pending);
+      if (end === -1) {
+        if (this.pending.length > 65536) {
+          // Malformed/unclosed tag: emit as-is rather than hold forever.
+          out += this._emit(this.pending);
+          this.pending = '';
+          break;
+        }
+        break;
+      }
+      const tag = this.pending.slice(0, end + 1);
+      this.pending = this.pending.slice(end + 1);
+      const isOpening = c2 !== '/';
+      if (RAW_TAGS.has(tagName) && isOpening && !/\/\s*>$/.test(tag)) {
+        // Rewrite only the opening tag's attributes, then switch to
+        // raw mode for the body (verbatim, except <style> CSS).
+        const rewritten = rewriteAttrRefs(tag, this.base, this.makeProxyUrl);
+        const inj = this._maybeInject(rewritten, true);
+        if (inj && inj.mode === 'hold') {
+          this.held.push(rewritten);
+        } else if (inj) {
+          out += this._flushHeld();
+          if (inj.mode === 'before') out += inj.marker;
+          out += this._emit(rewritten) + (inj.mode === 'after' ? inj.marker : '');
+        } else {
+          out += this._emit(rewritten);
+        }
+        this.rawTag = tagName;
+        continue;
+      }
+      const rewritten = rewriteSegment(tag, this.base, this.makeProxyUrl);
+      const inj = this._maybeInject(rewritten, isOpening);
+      if (inj && inj.mode === 'hold') {
+        this.held.push(rewritten);
+      } else if (inj) {
+        out += this._flushHeld();
+        if (inj.mode === 'before') out += inj.marker;
+        out += this._emit(rewritten) + (inj.mode === 'after' ? inj.marker : '');
+      } else {
+        out += this._emit(rewritten);
+      }
+    }
+    return out;
+  }
+
+  end() {
+    this.done = true;
+    let rest = this.pending;
+    this.pending = '';
+    if (this.rawTag) {
+      // Unterminated raw element: pass the remainder through verbatim.
+      rest = rest;
+    } else if (rest) {
+      rest = rewriteSegment(rest, this.base, this.makeProxyUrl);
+    }
+    if (this.shimPending) {
+      // No <head>/<html> and no other opening tag ever arrived (or a
+      // bare fragment): prepend the shim markers to whatever we have.
+      const marker = `<script>window.__PROXIO_ORIGIN__=${JSON.stringify(new URL(this.base).origin)};window.__PROXIO_PAGE_URL__=${JSON.stringify(this.base)};</script><script>${SHIM}</script>`;
+      return marker + this._flushHeld() + rest;
+    }
+    return this._flushHeld() + rest;
+  }
+}
+
 function contentTypeKind(contentType = '') {
   const ct = contentType.toLowerCase().split(';')[0].trim();
   if (ct === 'text/html' || ct === 'application/xhtml+xml') return 'html';
@@ -188,4 +423,5 @@ module.exports = {
   rewriteHtml,
   rewriteBody,
   contentTypeKind,
+  HtmlStreamRewriter,
 };
