@@ -392,13 +392,16 @@ async function handleProxy(req, res) {
       return;
     }
 
-    // Buffered, rewritable response (HTML / CSS / SVG). Documents that
-    // exceed the rewrite buffer stream through HtmlStreamRewriter
+    // Buffered, rewritable response (HTML / CSS / SVG / JS). Documents
+    // that exceed the rewrite buffer stream through HtmlStreamRewriter
     // instead of erroring, so large pages still load progressively.
     // Streaming only applies to uncompressed HTML: compressed bodies
-    // are decompressed before rewriting in the buffered path.
+    // are decompressed before rewriting in the buffered path. JS gets
+    // a higher cap because game bundles (webpack main chunks) are large
+    // and their import specifiers must be rewritten for lazy chunks.
     const enc = String(upstream.headers['content-encoding'] || '').toLowerCase();
     const canStream = kind === 'html' && (!enc || enc === 'identity');
+    const bufferLimit = kind === 'js' ? config.maxJsRewriteBytes : config.maxRewriteBytes;
     const declared = parseInt(upstream.headers['content-length'], 10);
     if (canStream && Number.isFinite(declared) && declared > config.maxRewriteBytes) {
       delete outHeaders['content-length'];
@@ -440,7 +443,7 @@ async function handleProxy(req, res) {
     upstream.on('data', (chunk) => {
       if (streamed || tooBig) return;
       size += chunk.length;
-      if (size > config.maxRewriteBytes) {
+      if (size > bufferLimit) {
         if (canStream) {
           chunks.push(chunk);
           enterStreaming();
@@ -462,7 +465,7 @@ async function handleProxy(req, res) {
           res,
           502,
           'Page too large to rewrite',
-          `This response exceeds Proxio's ${Math.round(config.maxRewriteBytes / 1024 / 1024)} MB rewrite limit.`,
+          `This response exceeds Proxio's ${Math.round(bufferLimit / 1024 / 1024)} MB rewrite limit.`,
           { isDocument },
         );
       }

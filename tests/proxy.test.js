@@ -11,7 +11,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const zlib = require('node:zlib');
 const { createApp } = require('../server');
-const { proxyUrl, fromBase64Url, rewriteHtml, rewriteCssUrls, rewriteBody } = require('../src/rewriter');
+const { proxyUrl, fromBase64Url, rewriteHtml, rewriteCssUrls, rewriteBody, rewriteJsImports } = require('../src/rewriter');
 const { isBlockedIP } = require('../src/ssrf');
 
 let upstream, proxio, upstreamPort, base;
@@ -66,6 +66,21 @@ before(async () => {
       // windows-1252 body: "Café" is the byte 0xE9, not UTF-8.
       res.setHeader('Content-Type', 'text/html; charset=windows-1252');
       res.end(Buffer.concat([Buffer.from('<title>Caf'), Buffer.from([0xe9]), Buffer.from('</title><a href="/page2">next</a>')]));
+    } else if (req.url === '/client.js') {
+      res.setHeader('Content-Type', 'text/javascript');
+      res.end("import('./chunk.js');\nimport { boot } from '/lib/boot.js';\nconsole.log('client');");
+    } else if (req.url === '/static/js/main.js') {
+      res.setHeader('Content-Type', 'text/javascript');
+      res.end("import('./chunk.js');\nimport { boot } from '/lib/boot.js';\nconsole.log('main');");
+    } else if (req.url === '/static/js/chunk.js') {
+      res.setHeader('Content-Type', 'text/javascript');
+      res.end("import('./nested.js');\nconsole.log('chunk');");
+    } else if (req.url === '/static/js/nested.js') {
+      res.setHeader('Content-Type', 'text/javascript');
+      res.end("export const ready = true;");
+    } else if (req.url === '/lib/boot.js') {
+      res.setHeader('Content-Type', 'text/javascript');
+      res.end("export function boot() { return 1; }");
     } else if (req.url === '/large') {
       res.setHeader('Content-Type', 'text/html');
       res.end(`<!doctype html><html><head><title>Large</title></head><body>
@@ -189,6 +204,36 @@ describe('proxy engine', () => {
     assert.match(text, /href="\/proxy\?u=/);
   });
 
+  it('rewrites JS import specifiers through the proxy', async () => {
+    const target = `http://127.0.0.1:${upstreamPort}/client.js`;
+    const { text } = await get('/proxy?u=' + proxyUrl(target).split('?u=')[1]);
+    const dyn = text.match(/import\('([^']+)'\)/)[1];
+    assert.equal(fromBase64Url(dyn.split('?u=')[1]), `http://127.0.0.1:${upstreamPort}/chunk.js`);
+    const from = text.match(/from '([^']+)'/)[1];
+    assert.equal(fromBase64Url(from.split('?u=')[1]), `http://127.0.0.1:${upstreamPort}/lib/boot.js`);
+  });
+
+  it('webpack chain: chunk imports are rewritten recursively through the proxy', async () => {
+    const base = `http://127.0.0.1:${upstreamPort}`;
+    const fetchProxied = async (targetUrl) => {
+      const { text } = await get('/proxy?u=' + proxyUrl(targetUrl).split('?u=')[1]);
+      return text;
+    };
+    const decode = (proxyRef) => fromBase64Url(proxyRef.split('?u=')[1]);
+
+    // Main bundle: dynamic + static imports point at /proxy?u=<target>.
+    const main = await fetchProxied(`${base}/static/js/main.js`);
+    const chunkRef = main.match(/import\('([^']+)'\)/)[1];
+    assert.equal(decode(chunkRef), `${base}/static/js/chunk.js`);
+    assert.equal(decode(main.match(/from '([^']+)'/)[1]), `${base}/lib/boot.js`);
+
+    // Fetching the chunk through the proxy rewrites ITS imports too.
+    const chunk = await fetchProxied(decode(chunkRef));
+    const nestedRef = chunk.match(/import\('([^']+)'\)/)[1];
+    assert.equal(decode(nestedRef), `${base}/static/js/nested.js`);
+    assert.equal(await fetchProxied(decode(nestedRef)), 'export const ready = true;');
+  });
+
   it('re-gzips rewritten pages for clients that accept gzip', async () => {
     const target = `http://127.0.0.1:${upstreamPort}/large`;
     const res = await fetch(base + '/proxy?u=' + proxyUrl(target).split('?u=')[1]);
@@ -304,6 +349,35 @@ describe('rewriter unit', () => {
     assert.ok(!out.includes('__PROXIO_ORIGIN__'), 'no shim markers in SVG');
     assert.match(out, /href="\/proxy\?u=/);
   });
+  it('rewriteJsImports proxies dynamic and static import specifiers', () => {
+    const out = rewriteJsImports(
+      "import('./chunk-42.js');\nimport { x } from '../lib/util.js';\nexport * from '/static/js/api.js';\nimport 'three';\nconst s = \"import('./not-an-import.js')\"; // import('./also-not.js')\n",
+      'https://bloxd.io/static/js/main.js',
+    );
+    const dyn = out.match(/import\('([^']+)'\)/)[1];
+    assert.equal(fromBase64Url(dyn.split('?u=')[1]), 'https://bloxd.io/static/js/chunk-42.js');
+    const rel = out.match(/from\s*'([^']+)'/)[1];
+    assert.equal(fromBase64Url(rel.split('?u=')[1]), 'https://bloxd.io/static/lib/util.js');
+    const abs = out.match(/from\s*'([^']+)'/g);
+    assert.equal(fromBase64Url(abs[1].match(/'([^']+)'/)[1].split('?u=')[1]), 'https://bloxd.io/static/js/api.js');
+    // Bare specifiers and strings/comments are left alone.
+    assert.ok(out.includes("import 'three'"));
+    assert.ok(out.includes('import(\'./not-an-import.js\')'), 'string literal untouched');
+    assert.ok(out.includes("// import('./also-not.js')"), 'comment untouched');
+  });
+
+  it('rewriteJsImports leaves regex literals alone', () => {
+    // Valid regex literals only: an unescaped / inside the pattern
+    // would terminate the literal in real JS too.
+    const out = rewriteJsImports(
+      "const re = /import\\('([^']+)'\\)/g; function f() { return /a\\/b/.test(s); } import('./real.js');",
+      'https://example.com/app/main.js',
+    );
+    assert.ok(out.includes("/import\\('([^']+)'\\)/g"), 'regex literal untouched');
+    const m = out.match(/import\('([^']+)'\)/);
+    assert.equal(fromBase64Url(m[1].split('?u=')[1]), 'https://example.com/app/real.js');
+  });
+
   it('rewriteCssUrls resolves relative urls', () => {
     const out = rewriteCssUrls('.a{background:url(img.png)}', 'https://example.com/css/main.css');
     const m = out.match(/url\(([^)]+)\)/);

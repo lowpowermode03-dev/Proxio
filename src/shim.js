@@ -54,7 +54,15 @@ const SHIM = `
         if (typeof u === 'string' && (u.indexOf('/proxy?') === 0 || u.indexOf('/proxy-ws?') === 0)) return u;
         var abs = new URL(u, PAGE);
         if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return u;
-        if (abs.origin === location.origin) return u;
+        if (abs.origin === location.origin) {
+          // A URL built from the proxied page's own address, e.g.
+          // new URL('textures/x.png', location.href) or
+          // location.href + 'x': the browser resolved it against
+          // /proxy?u=… so it landed on the Proxio origin. Re-root it
+          // on the target origin, unless it is a Proxio internal path.
+          if (/^\\/(proxy|proxy-ws|api)(\\?|\\/|$)/.test(abs.pathname)) return u;
+          abs = new URL(abs.pathname + abs.search + abs.hash, PAGE);
+        }
         var t = accessToken();
         return '/proxy?u=' + b64url(abs.href) + (t ? '&t=' + encodeURIComponent(t) : '');
       } catch (e) { dbg(e); return u; }
@@ -120,6 +128,7 @@ const SHIM = `
       window.fetch = function (input, init) {
         try {
           if (typeof input === 'string') input = prox(input);
+          else if (input instanceof URL) input = prox(String(input));
           else if (input && input.url) input = new Request(prox(input.url), input);
         } catch (e) { dbg(e); }
         return origFetch(input, init);
@@ -163,6 +172,13 @@ const SHIM = `
           dbg(new Error('Proxio: service worker registration blocked in proxied pages'));
           return Promise.reject(new Error('[Proxio] Service workers are disabled in proxied pages.'));
         };
+        // ready never resolves without an active worker, which hangs
+        // pages that await navigator.serviceWorker.ready before
+        // starting. Resolve immediately with no registration instead.
+        Object.defineProperty(navigator.serviceWorker, 'ready', {
+          configurable: true,
+          get: function () { return Promise.resolve(null); },
+        });
       }
     } catch (e) { dbg(e); }
 

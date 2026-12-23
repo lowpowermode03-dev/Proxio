@@ -402,12 +402,139 @@ function contentTypeKind(contentType = '') {
   if (ct === 'text/html' || ct === 'application/xhtml+xml') return 'html';
   if (ct === 'text/css') return 'css';
   if (ct === 'image/svg+xml') return 'svg';
-  return null; // binary / JS / other: stream through untouched
+  if (ct === 'text/javascript' || ct === 'application/javascript' || ct === 'application/x-javascript') return 'js';
+  return null; // binary / other: stream through untouched
+}
+
+/**
+ * Rewrite module import specifiers in a JS bundle so dynamic `import()`
+ * and `export ... from` resolve through the proxy. Webpack/Vite lazy
+ * chunks load this way; without rewriting, `./chunk.js` resolves
+ * against the /proxy URL and 404s. String literals and comments are
+ * shielded first so a string containing "import('x')" is not rewritten.
+ * Only relative / absolute-path / http(s) specifiers are rewritten;
+ * bare specifiers (`three`, `react`) resolve via import maps.
+ */
+function rewriteJsImports(js, baseUrl, makeProxyUrl = proxyUrl) {
+  const source = String(js);
+  const isRelative = (spec) => /^(?:\.{1,2}\/|https?:\/\/|\/)/.test(spec);
+  const swap = (spec) => (isRelative(spec) ? rewriteRef(baseUrl, spec, makeProxyUrl) : spec);
+  const REGEX_KEYWORDS = new Set(['return', 'typeof', 'case', 'in', 'of', 'new', 'delete', 'void', 'yield', 'await', 'do', 'else', 'instanceof']);
+
+  let out = '';
+  let i = 0;
+  let word = '';
+  let lastWord = ''; // last completed identifier, survives whitespace
+  let prevSig = ''; // last significant token: punctuation, keyword, 'ident', 'str', or 'regex'
+  let pendingDynamicImport = false; // saw `import (` — next string is a specifier
+  const flushWord = () => {
+    if (word) {
+      lastWord = word;
+      // Keep import/from visible as prevSig so the next string literal
+      // can be recognised as an import specifier.
+      prevSig = REGEX_KEYWORDS.has(word) || word === 'import' || word === 'from' ? word : 'ident';
+      word = '';
+    }
+  };
+  while (i < source.length) {
+    const c = source[i];
+    const next = source[i + 1] || '';
+    if (c === '/' && next === '/') {
+      let j = source.indexOf('\n', i);
+      if (j === -1) j = source.length;
+      out += source.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (c === '/' && next === '*') {
+      const end = source.indexOf('*/', i + 2);
+      const j = end === -1 ? source.length : end + 2;
+      out += source.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < source.length) {
+        if (source[j] === '\\') j += 2;
+        else if (source[j] === c) { j += 1; break; }
+        else j += 1;
+      }
+      const literal = source.slice(i, j);
+      // Rewrite only strings in import position: import('./x'),
+      // ... from './x', or import './x'. Everything else passes through.
+      const isSpecifier = pendingDynamicImport || prevSig === 'from' || prevSig === 'import';
+      if (isSpecifier && literal.length >= 2) {
+        out += c + swap(literal.slice(1, -1)) + c;
+      } else {
+        out += literal;
+      }
+      pendingDynamicImport = false;
+      i = j;
+      flushWord();
+      prevSig = 'str';
+      continue;
+    }
+    if (c === '`') {
+      // Template literal (including ${...} nesting): pass through whole.
+      let j = i + 1;
+      let depth = 0;
+      while (j < source.length) {
+        if (source[j] === '\\') j += 2;
+        else if (source[j] === '`' && depth === 0) { j += 1; break; }
+        else if (source[j] === '$' && source[j + 1] === '{') { depth += 1; j += 2; }
+        else if (source[j] === '}' && depth > 0) { depth -= 1; j += 1; }
+        else j += 1;
+      }
+      out += source.slice(i, j);
+      i = j;
+      pendingDynamicImport = false;
+      flushWord();
+      prevSig = 'str';
+      continue;
+    }
+    if (c === '/' && /^(?:$|\(|,|=|:|\[|!|&|\||\?|{|}|;|return|typeof|case|in|of|new|delete|void|yield|await|do|else|instanceof)$/.test(prevSig)) {
+      // Regex literal: pass through until the closing slash (outside []).
+      let j = i + 1;
+      let inClass = false;
+      while (j < source.length) {
+        if (source[j] === '\\') j += 2;
+        else if (source[j] === '[') { inClass = true; j += 1; }
+        else if (source[j] === ']') { inClass = false; j += 1; }
+        else if (source[j] === '/' && !inClass) {
+          j += 1;
+          while (j < source.length && /[a-z]/i.test(source[j])) j += 1;
+          break;
+        } else j += 1;
+      }
+      out += source.slice(i, j);
+      i = j;
+      pendingDynamicImport = false;
+      flushWord();
+      prevSig = 'regex';
+      continue;
+    }
+    out += c;
+    if (/[A-Za-z0-9_$]/.test(c)) {
+      word += c;
+    } else {
+      flushWord();
+      if (!/\s/.test(c)) {
+        if (c === '(' && lastWord === 'import') pendingDynamicImport = true;
+        else pendingDynamicImport = false;
+        if (c !== '(') lastWord = '';
+        prevSig = c;
+      }
+    }
+    i += 1;
+  }
+  return out;
 }
 
 function rewriteBody(kind, body, baseUrl, makeProxyUrl = proxyUrl) {
   if (kind === 'html') return rewriteHtml(body, baseUrl, makeProxyUrl);
   if (kind === 'css') return rewriteCssUrls(body, baseUrl, makeProxyUrl);
+  if (kind === 'js') return rewriteJsImports(body, baseUrl, makeProxyUrl);
   if (kind === 'svg') return rewriteHtml(body, baseUrl, makeProxyUrl, { injectShim: false });
   return body;
 }
@@ -421,6 +548,7 @@ module.exports = {
   rewriteCssUrls,
   rewriteSrcset,
   rewriteHtml,
+  rewriteJsImports,
   rewriteBody,
   contentTypeKind,
   HtmlStreamRewriter,
