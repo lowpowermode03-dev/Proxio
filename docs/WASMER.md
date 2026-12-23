@@ -34,6 +34,29 @@ tokens, no local commands, nothing to configure in git.
 > app's Settings. The create-from-repo path above should work for a
 > fresh app and needs no CLI.
 
+## Deploy from an iPhone (Safari)
+
+Everything above is browser-based, so it works on iPhone — no PC and
+no CLI needed.
+
+1. Open **Safari** and go to <https://wasmer.io>. Sign in with your
+   browser account.
+2. Go to <https://wasmer.io/new> → **Deploy / Import from GitHub**.
+3. Authorize the Wasmer GitHub app and grant access to this
+   repository. If the GitHub authorization opens in a pop-up that
+   gets blocked, enable pop-ups for wasmer.io in
+   Settings → Safari → Allow Pop-ups, or tap the "Request Desktop
+   Website" option in the share sheet and retry.
+4. Pick `lowpowermode03-dev/Proxio`, production branch **`main`**.
+   Leave build settings empty (as on PC).
+5. Tap **Deploy** and wait for the build to finish. If `proxio` is
+   already taken by an earlier deployment, you'll get
+   `proxio-<your-username>.wasmer.app` instead — that's fine.
+
+Then run the [Verify](#verify) steps: `/api/health` should return
+`{"ok":true,...}`, and the DevTools WS filter should show `101`
+for `/proxy-ws` connections.
+
 ## Compatibility assessment (read this first)
 
 Wasmer Edge Node.js support is **beta**, powered by
