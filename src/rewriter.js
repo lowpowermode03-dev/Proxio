@@ -397,13 +397,17 @@ class HtmlStreamRewriter {
   }
 }
 
-function contentTypeKind(contentType = '') {
+function contentTypeKind(contentType = '', urlPath = '') {
   const ct = contentType.toLowerCase().split(';')[0].trim();
   if (ct === 'text/html' || ct === 'application/xhtml+xml') return 'html';
   if (ct === 'text/css') return 'css';
   if (ct === 'image/svg+xml') return 'svg';
   if (ct === 'text/javascript' || ct === 'application/javascript' || ct === 'application/x-javascript' ||
       ct === 'text/ecmascript' || ct === 'application/ecmascript' || ct === 'text/jscript' || ct === 'application/jscript') return 'js';
+  // Some CDNs/static hosts serve .js as application/octet-stream (or
+  // with no content-type at all). Such bundles still need import
+  // rewriting, or their lazy chunks resolve against the proxy URL.
+  if ((ct === '' || ct === 'application/octet-stream') && /\.(?:js|mjs|cjs)(?:[?#].*)?$/i.test(urlPath)) return 'js';
   return null; // binary / other: stream through untouched
 }
 
