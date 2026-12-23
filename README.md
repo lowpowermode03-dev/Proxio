@@ -77,6 +77,7 @@ Copy `.env.example` to `.env` (real environment variables take precedence):
 | `PROXIO_MAX_BODY_BYTES` | `10485760` | Max proxied request body |
 | `PROXIO_PROXY_RATE_LIMIT` | `600` | Proxy requests / window / IP |
 | `PROXIO_RATE_WINDOW_MS` | `60000` | Rate-limit window |
+| `PROXIO_FORCE_ENGLISH` | `true` | Force `Accept-Language: en-US` upstream (prevents French Google) |
 | `PROXIO_ACCESS_TOKEN` | _(empty)_ | Optional shared token (`?t=…` once) |
 | `PROXIO_ALLOW_PRIVATE` | `false` | **Local testing only** — disables SSRF IP blocking |
 

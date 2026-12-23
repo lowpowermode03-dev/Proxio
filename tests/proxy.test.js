@@ -52,6 +52,7 @@ before(async () => {
         origin: req.headers.origin || null,
         referer: req.headers.referer || null,
         cookie: req.headers.cookie || null,
+        acceptLanguage: req.headers['accept-language'] || null,
       }));
     } else if (req.url === '/gzip-html') {
       // Upstream ignores Accept-Encoding: identity and still gzips.
@@ -172,6 +173,26 @@ describe('proxy engine', () => {
     assert.equal(res.headers.get('content-encoding'), null);
     assert.match(text, /<title>Zipped<\/title>/);
     assert.match(text, /href="\/proxy\?u=/);
+  });
+
+  it('forces Accept-Language to English upstream (no French Google)', async () => {
+    const target = `http://127.0.0.1:${upstreamPort}/echo-headers`;
+    const res = await fetch(base + '/proxy?u=' + proxyUrl(target).split('?u=')[1], {
+      headers: { 'accept-language': 'fr-FR,fr;q=0.9,en;q=0.8' },
+      redirect: 'manual',
+    });
+    const seen = JSON.parse(await res.text());
+    assert.equal(seen.acceptLanguage, 'en-US,en;q=0.9');
+  });
+
+  it('honours the proxio_lang=auto opt-out cookie', async () => {
+    const target = `http://127.0.0.1:${upstreamPort}/echo-headers`;
+    const res = await fetch(base + '/proxy?u=' + proxyUrl(target).split('?u=')[1], {
+      headers: { 'accept-language': 'fr-FR,fr;q=0.9', cookie: 'proxio_lang=auto' },
+      redirect: 'manual',
+    });
+    const seen = JSON.parse(await res.text());
+    assert.equal(seen.acceptLanguage, 'fr-FR,fr;q=0.9');
   });
 
   it('passes 304 responses through without buffering', async () => {

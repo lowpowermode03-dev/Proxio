@@ -6,7 +6,7 @@
   <meta name="description" content="Proxio — a proxy-backed browser. Pages load through the Proxio server.">
   <title>Proxio</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css?v=6">
+  <link rel="stylesheet" href="/styles.css?v=7">
 </head>
 <body>
   <!-- Splash: shown on every load, fades out automatically. -->
@@ -130,6 +130,7 @@
     </div>
     <p class="msg" id="bgMsg" role="status"></p>
     <h3>Search</h3>
+    <label class="check-row"><input type="checkbox" id="setForceEnglish" checked> Force English (fix French Google)</label>
     <select id="setEngine" aria-label="Default search engine">
       <option value="google">Google</option>
       <option value="duckduckgo">DuckDuckGo</option>
@@ -176,6 +177,6 @@
   </dialog>
 
   <div id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=6"></script>
+  <script src="/app.js?v=7"></script>
 </body>
 </html>

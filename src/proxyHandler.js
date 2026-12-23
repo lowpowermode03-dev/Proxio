@@ -98,6 +98,20 @@ function isSelfUrl(value, selfOrigin) {
   return Boolean(selfOrigin) && (value === selfOrigin || value.startsWith(`${selfOrigin}/`));
 }
 
+function shouldForceEnglish(req) {
+  // The UI toggle writes a `proxio_lang` cookie on the Proxio origin;
+  // it wins over the server default so each browser can opt out.
+  const match = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_lang=([^;]+)/);
+  if (match) {
+    try {
+      return decodeURIComponent(match[1]) !== 'auto';
+    } catch {
+      return true;
+    }
+  }
+  return config.forceEnglish;
+}
+
 function buildUpstreamHeaders(req, target, selfOrigin) {
   const headers = {};
   for (const [key, value] of Object.entries(req.headers)) {
@@ -113,6 +127,10 @@ function buildUpstreamHeaders(req, target, selfOrigin) {
     }
     headers[key] = value;
   }
+  // Without this, Google (and other sites) localize by the browser's
+  // language — e.g. a French browser language makes Google open in
+  // French. Force English unless the user opted out in the UI.
+  if (shouldForceEnglish(req)) headers['accept-language'] = 'en-US,en;q=0.9';
   headers.host = target.host;
   // A browser submitting a form / fetch to the target would send the
   // target's own origin. Mirror that so auth endpoints do not see a
@@ -433,9 +451,10 @@ function attachWebSocket(server) {
         const lines = [`GET ${wsUrl.pathname}${wsUrl.search} HTTP/1.1`, `Host: ${wsUrl.host}`, `Origin: ${wsUrl.origin}`];
         for (const [k, v] of Object.entries(req.headers)) {
           const lower = k.toLowerCase();
-          if (['host', 'connection', 'content-length', 'cookie', 'origin'].includes(lower)) continue;
+          if (['host', 'connection', 'content-length', 'cookie', 'origin', 'accept-language'].includes(lower)) continue;
           lines.push(`${k}: ${v}`);
         }
+        if (shouldForceEnglish(req)) lines.push('Accept-Language: en-US,en;q=0.9');
         if (wsCookie) lines.push(`Cookie: ${wsCookie}`);
         upstreamSocket.write(lines.join('\r\n') + '\r\n\r\n');
         if (head?.length) upstreamSocket.write(head);

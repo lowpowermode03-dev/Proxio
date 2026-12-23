@@ -39,6 +39,7 @@ const DEFAULT_SETTINGS = {
   theme: 'dark', engine: 'duckduckgo', animations: true,
   history: true, rememberTabs: true, background: 'black',
   backgroundColor: '', backgroundImage: '', gameMode: false,
+  forceEnglish: true,
 };
 let settings = { ...DEFAULT_SETTINGS };
 try { settings = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('proxio.settings') || '{}') }; } catch {}
@@ -69,6 +70,14 @@ function proxyUrl(target) {
 function faviconFor(url) { try { return proxyUrl(new URL(url).origin + '/favicon.ico'); } catch { return ''; } }
 function hostOf(url) { try { return new URL(url).hostname; } catch { return url; } }
 function saveSettings() { try { localStorage.setItem('proxio.settings', JSON.stringify(settings)); } catch {} }
+// The server reads this cookie on every /proxy request to decide
+// whether to force `Accept-Language: en-US` upstream (Google would
+// otherwise localize by the browser's language).
+function syncLanguageCookie() {
+  try {
+    document.cookie = `proxio_lang=${settings.forceEnglish ? 'en' : 'auto'}; Path=/; Max-Age=${365 * 24 * 3600}; SameSite=Lax`;
+  } catch {}
+}
 
 /* ── Settings / background ── */
 function effectiveTheme() {
@@ -85,6 +94,8 @@ function applySettings() {
   $$('#themeSeg button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.themeVal === settings.theme)));
   $('#setEngine').value = settings.engine;
   $('#setAnimations').checked = settings.animations;
+  $('#setForceEnglish').checked = settings.forceEnglish;
+  syncLanguageCookie();
   $('#setHistory').checked = settings.history;
   $('#setRememberTabs').checked = settings.rememberTabs;
   $('#bgColor').value = settings.backgroundColor || '#0a0a0a';
@@ -291,6 +302,11 @@ function parseInput(input) {
   if (!input) return null;
   if (/^https?:\/\//i.test(input)) return input;
   if (isUrlLike(input)) return 'https://' + input;
+  // Google search localizes by Accept-Language; pin hl=en when English
+  // is forced so results stay English even with a saved French cookie.
+  if (settings.forceEnglish && settings.engine === 'google') {
+    return 'https://www.google.com/search?hl=en&q=' + encodeURIComponent(input);
+  }
   return (ENGINES[settings.engine]?.url || ENGINES.duckduckgo.url) + encodeURIComponent(input);
 }
 function navigate(tab, input) {
@@ -765,6 +781,12 @@ function wireEvents() {
     toast(`Search engine: ${ENGINES[settings.engine].label}`);
   });
   $('#setAnimations').addEventListener('change', (e) => { settings.animations = e.target.checked; saveSettings(); applySettings(); });
+  $('#setForceEnglish').addEventListener('change', (e) => {
+    settings.forceEnglish = e.target.checked;
+    saveSettings();
+    syncLanguageCookie();
+    toast(settings.forceEnglish ? 'English forced for websites' : 'Browser language is used again');
+  });
   $('#setHistory').addEventListener('change', (e) => {
     settings.history = e.target.checked; saveSettings();
     if (!settings.history) localStorage.removeItem('proxio.history');
