@@ -3,7 +3,7 @@
 const path = require('node:path');
 const express = require('express');
 const config = require('./src/config');
-const { handleProxy, clearCookies, attachWebSocket } = require('./src/proxyHandler');
+const { handleProxy, clearCookies, getSiteData, clearSiteData, attachWebSocket } = require('./src/proxyHandler');
 const { handleDownload, startDownloadJob, downloadJobStatus, downloadJobFile } = require('./src/download');
 const { proxyRateLimit } = require('./src/rateLimit');
 
@@ -19,6 +19,10 @@ function createApp() {
   });
 
   app.post('/api/cookies/clear', express.json({ limit: '10kb' }), clearCookies);
+
+  // Per-site cookie metadata / clearing for the page-info panel.
+  app.get('/api/site-data', getSiteData);
+  app.post('/api/site-data/clear', express.json({ limit: '10kb' }), clearSiteData);
 
   // The proxy. Rate-limited, SSRF-guarded, server-side rewriting.
   // (Not express.json — bodies are forwarded raw in the handler.)

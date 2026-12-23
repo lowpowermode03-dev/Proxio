@@ -53,6 +53,8 @@ before(async () => {
         referer: req.headers.referer || null,
         cookie: req.headers.cookie || null,
         acceptLanguage: req.headers['accept-language'] || null,
+        secGpc: req.headers['sec-gpc'] || null,
+        dnt: req.headers.dnt || null,
       }));
     } else if (req.url === '/gzip-html') {
       // Upstream ignores Accept-Encoding: identity and still gzips.
@@ -252,6 +254,45 @@ describe('proxy engine', () => {
     });
     const seen = JSON.parse(await res.text());
     assert.equal(seen.acceptLanguage, 'en-US,en;q=0.9');
+  });
+
+  it('sends Sec-GPC and DNT upstream', async () => {
+    const target = `http://127.0.0.1:${upstreamPort}/echo-headers`;
+    const res = await fetch(base + '/proxy?u=' + proxyUrl(target).split('?u=')[1], { redirect: 'manual' });
+    const seen = JSON.parse(await res.text());
+    assert.equal(seen.secGpc, '1');
+    assert.equal(seen.dnt, '1');
+  });
+
+  it('site-data lists (without values) and clears cookies per host', async () => {
+    // Fetch the mock root: it sets session=abc123, and the response
+    // carries the proxio_sid cookie the API calls need.
+    const target = `http://127.0.0.1:${upstreamPort}/`;
+    const first = await fetch(base + '/proxy?u=' + proxyUrl(target).split('?u=')[1], { redirect: 'manual' });
+    await first.text();
+    const setCookie = first.headers.get('set-cookie') || '';
+    const sid = setCookie.split(';')[0];
+    assert.match(sid, /^proxio_sid=/);
+
+    const listed = await fetch(`${base}/api/site-data?host=127.0.0.1`, { headers: { cookie: sid } });
+    assert.equal(listed.status, 200);
+    const data = await listed.json();
+    assert.equal(data.cookies.length, 1);
+    assert.equal(data.cookies[0].name, 'session');
+    assert.equal('value' in data.cookies[0], false, 'values must never be exposed');
+
+    const bad = await fetch(`${base}/api/site-data?host=not%20a%20host`, { headers: { cookie: sid } });
+    assert.equal(bad.status, 400);
+
+    const cleared = await fetch(`${base}/api/site-data/clear`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: sid },
+      body: JSON.stringify({ host: '127.0.0.1' }),
+    });
+    assert.deepEqual(await cleared.json(), { ok: true, cleared: 1 });
+
+    const after = await fetch(`${base}/api/site-data?host=127.0.0.1`, { headers: { cookie: sid } });
+    assert.deepEqual((await after.json()).cookies, []);
   });
 
   it('honours the proxio_lang=auto opt-out cookie', async () => {

@@ -146,6 +146,13 @@ function buildUpstreamHeaders(req, target, selfOrigin) {
   // reliably. Simpler and safer than re-encoding gzip/br on the way back.
   headers['accept-encoding'] = 'identity';
   if (config.userAgentOverride) headers['user-agent'] = config.userAgentOverride;
+  // Global Privacy Control + Do Not Track: signal non-consent to
+  // tracking upstream. Set (not merged) so a browser that sends neither
+  // still sends the opt-out.
+  if (config.privacyHeaders) {
+    headers['sec-gpc'] = '1';
+    headers.dnt = '1';
+  }
   return headers;
 }
 
@@ -522,6 +529,52 @@ function clearCookies(req, res) {
   res.json({ ok: true });
 }
 
+// Normalize a host from the site-data API. Anything that is not a bare
+// hostname is rejected so the endpoints cannot be used to probe or
+// clear cookies for arbitrary strings.
+function normalizeHost(value) {
+  if (!value || typeof value !== 'string' || value.length > 253) return null;
+  try {
+    const host = new URL(`http://${value}`).hostname.toLowerCase();
+    if (!host || host.includes(' ') || host.includes('/') || host.includes('@')) return null;
+    return host;
+  } catch {
+    return null;
+  }
+}
+
+function sessionIdFromCookie(req) {
+  const match = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_sid=([^;]+)/);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+}
+
+// GET /api/site-data?host=example.com — cookie metadata for one site
+// (names/domains/paths only; values stay server-side).
+async function getSiteData(req, res) {
+  const host = normalizeHost(req.query.host);
+  if (!host) return res.status(400).json({ error: 'A valid host is required.' });
+  const sessionId = sessionIdFromCookie(req);
+  if (!sessionId) return res.json({ host, cookies: [] });
+  await jar.ensureLoaded(sessionId); // rehydrate from Redis if needed
+  res.json({ host, cookies: jar.listForHost(sessionId, host) });
+}
+
+// POST /api/site-data/clear { host } — drop the session's cookies for
+// one site (the per-site counterpart of /api/cookies/clear).
+async function clearSiteData(req, res) {
+  const host = normalizeHost(req.body && req.body.host);
+  if (!host) return res.status(400).json({ error: 'A valid host is required.' });
+  const sessionId = sessionIdFromCookie(req);
+  if (!sessionId) return res.json({ ok: true, cleared: 0 });
+  await jar.ensureLoaded(sessionId);
+  res.json({ ok: true, cleared: jar.clearForHost(sessionId, host) });
+}
+
 function attachWebSocket(server) {
   server.on('upgrade', async (req, socket, head) => {
     try {
@@ -573,10 +626,15 @@ function attachWebSocket(server) {
         const lines = [`GET ${wsUrl.pathname}${wsUrl.search} HTTP/1.1`, `Host: ${wsUrl.host}`, `Origin: ${wsUrl.origin}`];
         for (const [k, v] of Object.entries(req.headers)) {
           const lower = k.toLowerCase();
-          if (['host', 'connection', 'content-length', 'cookie', 'origin', 'accept-language'].includes(lower)) continue;
+          // sec-gpc/dnt are set from config below, not passed through.
+          if (['host', 'connection', 'content-length', 'cookie', 'origin', 'accept-language', 'sec-gpc', 'dnt'].includes(lower)) continue;
           lines.push(`${k}: ${v}`);
         }
         if (shouldForceEnglish(req)) lines.push('Accept-Language: en-US,en;q=0.9');
+        if (config.privacyHeaders) {
+          lines.push('Sec-GPC: 1');
+          lines.push('DNT: 1');
+        }
         if (wsCookie) lines.push(`Cookie: ${wsCookie}`);
         upstreamSocket.write(lines.join('\r\n') + '\r\n\r\n');
         if (head?.length) upstreamSocket.write(head);
@@ -594,4 +652,4 @@ function attachWebSocket(server) {
   });
 }
 
-module.exports = { handleProxy, clearCookies, attachWebSocket, jar, errorPage };
+module.exports = { handleProxy, clearCookies, getSiteData, clearSiteData, attachWebSocket, jar, errorPage };

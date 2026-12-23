@@ -66,6 +66,11 @@ const config = {
   // in particular) don't localize by the browser's language. The UI
   // toggle sets a `proxio_lang` cookie that overrides this per browser.
   forceEnglish: boolEnv('PROXIO_FORCE_ENGLISH', true),
+  // Send `Sec-GPC: 1` (Global Privacy Control) and `DNT: 1` upstream so
+  // sites know the user does not consent to tracking. On by default;
+  // set PROXIO_PRIVACY_HEADERS=0 to pass the browser's own headers
+  // through untouched.
+  privacyHeaders: boolEnv('PROXIO_PRIVACY_HEADERS', true),
   allowPrivate: boolEnv('PROXIO_ALLOW_PRIVATE', false),
   userAgentOverride: strEnv('PROXIO_USER_AGENT'),
   // Cross-Origin Isolation: when enabled, proxied documents are sent

@@ -81,6 +81,22 @@ const SHIM = `
     window.__proxioProxy = prox;
     window.__proxioProxyWs = proxWs;
 
+    // location.ancestorOrigins reports the chain of embedding origins.
+    // Through the proxy it would be empty (the page is top-level in the
+    // browser, even though the site thinks it is framed), which breaks
+    // sites that detect embedding. Report the target origin instead.
+    try {
+      if (window.Location && window.Location.prototype) {
+        Object.defineProperty(window.Location.prototype, 'ancestorOrigins', {
+          configurable: true,
+          get: function () {
+            var list = { length: 1, 0: new URL(PAGE).origin, item: function (i) { return i === 0 ? new URL(PAGE).origin : null; } };
+            return list;
+          },
+        });
+      }
+    } catch (e) { dbg(e); }
+
     // Element .src setters: Three.js texture loaders, game engines and
     // dynamic script/media insertion set img.src = '/textures/x.png'
     // directly. The MutationObserver only sees DOM insertion, and the

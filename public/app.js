@@ -206,7 +206,7 @@ function clearHistory() { localStorage.removeItem('proxio.history'); renderHisto
 /* ── Tabs ── */
 function activeTab() { return tabs.find((t) => t.id === activeTabId) || tabs[0]; }
 function createTab(url) {
-  const tab = { id: ++tabSeq, history: [], index: -1, title: 'New Tab', favicon: '', url: null, loading: false, pane: null, iframe: null, progressTimer: null };
+  const tab = { id: ++tabSeq, history: [], index: -1, title: 'New Tab', favicon: '', url: null, loading: false, pane: null, iframe: null, progressTimer: null, pinned: false, zoom: 1, find: null };
   tabs.push(tab);
   tab.pane = document.createElement('div');
   tab.pane.className = 'pane';
@@ -223,6 +223,7 @@ function activateTab(id) {
   const tab = activeTab();
   tabs.forEach((t) => t.pane?.classList.toggle('active', t.id === id));
   $$('.tab').forEach((el) => el.classList.toggle('active', Number(el.dataset.tabId) === id));
+  syncFindBar();
   syncToolbar();
   if (tab) {
     $('#addressBar').value = tab.url || '';
@@ -246,9 +247,12 @@ function closeTab(id) {
   scheduleSaveTabs();
 }
 function renderTabs() {
-  $('#tabs').innerHTML = tabs.map((t) => `
-    <div class="tab ${t.id === activeTabId ? 'active' : ''}" data-tab-id="${t.id}" role="tab" title="${escapeHtml(t.title)}">
+  // Pinned tabs stay at the front (stable within each group).
+  const ordered = [...tabs].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+  $('#tabs').innerHTML = ordered.map((t) => `
+    <div class="tab ${t.id === activeTabId ? 'active' : ''} ${t.pinned ? 'pinned' : ''}" data-tab-id="${t.id}" role="tab" title="${escapeHtml(t.title)}">
       <span class="tab-favicon">${icon('globe')}${t.favicon ? `<img src="${escapeHtml(t.favicon)}" alt="" onerror="this.remove()">` : ''}</span>
+      ${t.pinned ? icon('pin', 'tab-pin') : ''}
       ${t.loading ? '<span class="tab-spinner"></span>' : ''}
       <span class="tab-title">${escapeHtml(t.title)}</span>
       <button class="tab-close" data-close="${t.id}" aria-label="Close tab">${icon('x')}</button>
@@ -277,8 +281,187 @@ function scheduleSaveTabs() {
     // Tab restore is independent of history saving: users may want
     // sessions restored without keeping a visit record.
     if (!settings.rememberTabs || privateMode) return;
-    try { localStorage.setItem('proxio.tabs', JSON.stringify(tabs.filter((t) => t.url).map((t) => ({ url: t.url, title: t.title })))); } catch {}
+    try { localStorage.setItem('proxio.tabs', JSON.stringify(tabs.filter((t) => t.url).map((t) => ({ url: t.url, title: t.title, pinned: Boolean(t.pinned), zoom: t.zoom || 1 })))); } catch {}
   }, 300);
+}
+
+/* ── Find in page (Ctrl+F) ──
+   The iframe is same-origin (allow-same-origin), so Proxio can search
+   the proxied document directly and highlight matches in place.
+   Matches live inside the tab's own DOM, so they survive tab switches;
+   they die with the document on navigation. Shadow DOM / closed
+   roots are not searched (documented limitation). */
+const FIND_CSS = '.proxio-find{background:#f5c542;color:#111 !important;outline:1px solid #111}.proxio-find-current{background:#f59e0b;color:#111 !important;outline:2px solid #111}';
+
+function findDoc(tab) {
+  try { return tab?.iframe?.contentDocument || null; } catch { return null; }
+}
+
+function clearFindMarks(tab) {
+  const doc = findDoc(tab);
+  if (!doc) return;
+  doc.querySelectorAll('.proxio-find').forEach((m) => m.replaceWith(...m.childNodes));
+  const style = doc.getElementById('proxio-find-style');
+  if (style) style.remove();
+}
+
+function runFind(tab, query, { keepIndex = false } = {}) {
+  const doc = findDoc(tab);
+  const bar = $('#findBar');
+  if (!doc || !doc.body) {
+    if (tab) tab.find = null;
+    $('#findCount').textContent = query ? 'No results' : '';
+    return;
+  }
+  clearFindMarks(tab);
+  const q = String(query || '').trim();
+  if (!q) {
+    tab.find = null;
+    $('#findCount').textContent = '';
+    return;
+  }
+  const needle = q.toLowerCase();
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentNode;
+      if (!parent || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TEXTAREA)$/.test(parent.tagName || '')) return NodeFilter.FILTER_REJECT;
+      return node.nodeValue && node.nodeValue.toLowerCase().includes(needle) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+    },
+  });
+  const marks = [];
+  const nodes = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n);
+  const MAX = 5000;
+  for (const node of nodes) {
+    if (marks.length >= MAX) break;
+    const text = node.nodeValue;
+    const lower = text.toLowerCase();
+    const frag = doc.createDocumentFragment();
+    let pos = 0;
+    let found = false;
+    for (;;) {
+      const at = lower.indexOf(needle, pos);
+      if (at === -1) break;
+      found = true;
+      if (at > pos) frag.appendChild(doc.createTextNode(text.slice(pos, at)));
+      const mark = doc.createElement('mark');
+      mark.className = 'proxio-find';
+      mark.textContent = text.slice(at, at + q.length);
+      frag.appendChild(mark);
+      marks.push(mark);
+      pos = at + q.length;
+      if (marks.length >= MAX) break;
+    }
+    if (!found) continue;
+    if (pos < text.length) frag.appendChild(doc.createTextNode(text.slice(pos)));
+    node.replaceWith(frag);
+  }
+  if (!marks.length) {
+    tab.find = null;
+    $('#findCount').textContent = 'No results';
+    return;
+  }
+  if (!doc.getElementById('proxio-find-style')) {
+    const style = doc.createElement('style');
+    style.id = 'proxio-find-style';
+    style.textContent = FIND_CSS;
+    (doc.head || doc.body).appendChild(style);
+  }
+  const prevIndex = keepIndex && tab.find ? tab.find.index : 0;
+  tab.find = { query: q, marks, index: Math.min(prevIndex, marks.length - 1) };
+  focusFindMatch(tab);
+}
+
+function focusFindMatch(tab, dir = 0) {
+  if (!tab?.find) return;
+  const { marks } = tab.find;
+  tab.find.index = (tab.find.index + dir + marks.length) % marks.length;
+  marks.forEach((m) => m.classList.remove('proxio-find-current'));
+  const current = marks[tab.find.index];
+  current.classList.add('proxio-find-current');
+  try { current.scrollIntoView({ block: 'center' }); } catch {}
+  $('#findCount').textContent = `${tab.find.index + 1} of ${marks.length}`;
+}
+
+function syncFindBar() {
+  const tab = activeTab();
+  const bar = $('#findBar');
+  if (!bar) return;
+  if (tab?.find) {
+    bar.hidden = false;
+    const input = $('#findInput');
+    if (input.value !== tab.find.query) input.value = tab.find.query;
+    $('#findCount').textContent = `${tab.find.index + 1} of ${tab.find.marks.length}`;
+  } else {
+    bar.hidden = true;
+    $('#findCount').textContent = '';
+  }
+}
+
+function openFind() {
+  const tab = activeTab();
+  if (!tab?.iframe) { toast('Load a page first'); return; }
+  $('#findBar').hidden = false;
+  const input = $('#findInput');
+  input.focus();
+  input.select();
+}
+
+/* ── Zoom (Ctrl + / Ctrl − / Ctrl+0), per tab ── */
+function setZoom(tab, next) {
+  if (!tab) return;
+  tab.zoom = Math.min(3, Math.max(0.25, Math.round((next + Number.EPSILON) * 10) / 10));
+  if (tab.iframe) tab.iframe.style.zoom = tab.zoom;
+  toast(`Zoom ${Math.round(tab.zoom * 100)}%`);
+  scheduleSaveTabs();
+}
+
+/* ── Pinned tabs (Ctrl+Shift+P) ── */
+function togglePin(tab) {
+  if (!tab) return;
+  tab.pinned = !tab.pinned;
+  renderTabs();
+  scheduleSaveTabs();
+  toast(tab.pinned ? 'Tab pinned' : 'Tab unpinned');
+}
+
+/* ── Fullscreen (F11 / menu) ── */
+function toggleFullscreen() {
+  if (document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
+  } else {
+    document.getElementById('viewport')?.requestFullscreen?.().catch(() => toast('Fullscreen is not available'));
+  }
+}
+
+/* ── Site data (page-info panel) ──
+   Cookie metadata for the current site's host, from the server-side
+   jar. Values are never shown — only what the site holds. */
+async function loadSiteData(tab) {
+  const sub = $('#piSiteDataSub');
+  const list = $('#piCookieList');
+  if (!tab?.url) return;
+  let host;
+  try { host = new URL(tab.url).hostname; } catch { host = ''; }
+  if (!host) return;
+  sub.textContent = `Cookies for ${host}:`;
+  list.innerHTML = '<li class="pi-loading">Loading…</li>';
+  try {
+    const res = await fetch(`/api/site-data?host=${encodeURIComponent(host)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed');
+    if (!data.cookies?.length) {
+      list.innerHTML = '<li class="pi-empty">No cookies stored for this site.</li>';
+      return;
+    }
+    list.innerHTML = data.cookies.map((c) => `
+      <li>
+        <span class="pi-name">${escapeHtml(c.name)}</span>
+        <span class="pi-meta">${escapeHtml(c.domain)} · ${escapeHtml(c.path)}${c.secure ? ' · Secure' : ''}${c.expires ? '' : ' · session'}</span>
+      </li>`).join('');
+  } catch {
+    list.innerHTML = '<li class="pi-empty">Could not load site data.</li>';
+  }
 }
 
 /* ── Download page as .zip (Ctrl+S style) ──
@@ -373,6 +556,10 @@ function loadUrl(tab, target) {
   // mouse-look and mobile games; without them the browser blocks them.
   iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-presentation allow-pointer-lock allow-orientation-lock');
   iframe.title = tab.title;
+  iframe.style.zoom = tab.zoom || 1;
+  // A fresh document: any find highlights belonged to the old one.
+  tab.find = null;
+  if (tab.id === activeTabId) $('#findBar').hidden = true;
   tab.iframe = iframe;
   iframe.addEventListener('load', () => onIframeLoad(tab));
   tab.pane.appendChild(iframe);
@@ -440,7 +627,7 @@ function detectFavicon(tab) {
   } catch {}
 }
 function showHome(tab) {
-  tab.url = null; tab.title = 'New Tab'; tab.loading = false; tab.iframe = null;
+  tab.url = null; tab.title = 'New Tab'; tab.loading = false; tab.iframe = null; tab.find = null;
   clearInterval(tab.progressTimer);
   clearTimeout(tab.loadTimer);
   tab.pane.innerHTML = homeHtml();
@@ -451,6 +638,7 @@ function showHome(tab) {
     $('#addressBar').value = '';
     $('#btnClearAddress').classList.add('hidden');
     $('#loadingBar').className = '';
+    $('#findBar').hidden = true;
   }
 }
 function engineFavicon(engineKey) {
@@ -816,6 +1004,53 @@ function wireEvents() {
     $('#piUrl').textContent = tab.url;
     $('#piOrigin').textContent = (() => { try { return new URL(tab.url).origin; } catch { return '—'; } })();
     panel.hidden = false;
+    loadSiteData(tab);
+  });
+  $('#btnClearSiteData').addEventListener('click', async () => {
+    const tab = activeTab();
+    if (!tab?.url) return;
+    let host;
+    try { host = new URL(tab.url).hostname; } catch { return; }
+    try {
+      const res = await fetch('/api/site-data/clear', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ host }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed');
+      toast(data.cleared ? `${data.cleared} cookie${data.cleared === 1 ? '' : 's'} cleared for ${host}` : `No cookies stored for ${host}`);
+      loadSiteData(tab);
+    } catch {
+      toast('Could not clear site data');
+    }
+  });
+
+  // Find in page
+  $('#findInput').addEventListener('input', (e) => {
+    const tab = activeTab();
+    if (tab) runFind(tab, e.target.value);
+  });
+  $('#findInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      focusFindMatch(activeTab(), e.shiftKey ? -1 : 1);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      focusFindMatch(activeTab(), 1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      focusFindMatch(activeTab(), -1);
+    }
+  });
+  $('#findNext').addEventListener('click', () => focusFindMatch(activeTab(), 1));
+  $('#findPrev').addEventListener('click', () => focusFindMatch(activeTab(), -1));
+  $('#findClose').addEventListener('click', () => {
+    const tab = activeTab();
+    if (tab) { clearFindMarks(tab); tab.find = null; }
+    $('#findBar').hidden = true;
+    $('#findInput').value = '';
+    $('#findCount').textContent = '';
   });
   $('#btnCopyUrl').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText($('#piUrl').textContent); toast('Site address copied'); }
@@ -851,6 +1086,11 @@ function wireEvents() {
     if (action === 'private-tab') { togglePrivate(true); createTab(); }
     if (action === 'game-mode') setGameMode();
     if (action === 'bookmark') toggleBookmark(tab);
+    if (action === 'pin') togglePin(tab);
+    if (action === 'fullscreen') toggleFullscreen();
+    if (action === 'zoom-in') setZoom(tab, (tab?.zoom || 1) + 0.1);
+    if (action === 'zoom-out') setZoom(tab, (tab?.zoom || 1) - 0.1);
+    if (action === 'zoom-reset') setZoom(tab, 1);
     if (action === 'download') downloadPage(tab?.url);
     if (action === 'history') openHistory();
     if (action === 'settings' || action === 'about') openPop();
@@ -947,7 +1187,17 @@ function wireEvents() {
 
   document.addEventListener('keydown', (e) => {
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '');
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't') { e.preventDefault(); createTab(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      if (!$('#findBar').hidden && document.activeElement?.id === 'findInput') return;
+      openFind();
+    }
+    else if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) { e.preventDefault(); setZoom(activeTab(), (activeTab()?.zoom || 1) + 0.1); }
+    else if ((e.ctrlKey || e.metaKey) && e.key === '-') { e.preventDefault(); setZoom(activeTab(), (activeTab()?.zoom || 1) - 0.1); }
+    else if ((e.ctrlKey || e.metaKey) && e.key === '0') { e.preventDefault(); setZoom(activeTab(), 1); }
+    else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') { e.preventDefault(); togglePin(activeTab()); }
+    else if (e.key === 'F11') { e.preventDefault(); toggleFullscreen(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't') { e.preventDefault(); createTab(); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w') { e.preventDefault(); if (tabs.length > 1) closeTab(activeTabId); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') { e.preventDefault(); $('#addressBar').focus(); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') { e.preventDefault(); refresh(); }
@@ -975,7 +1225,16 @@ function wireEvents() {
     else if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); goBack(); }
     else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); goForward(); }
     else if (e.altKey && e.key.toLowerCase() === 'h') { e.preventDefault(); const t = activeTab(); t.history = []; t.index = -1; showHome(t); }
-    else if (e.key === 'Escape') { if (typing) document.activeElement.blur(); else { stopLoading(); closeHistory(); closePop(); closeMenu(); } }
+    else if (e.key === 'Escape') {
+      if (!$('#findBar').hidden) {
+        const tab = activeTab();
+        if (tab) { clearFindMarks(tab); tab.find = null; }
+        $('#findBar').hidden = true;
+        $('#findInput').value = '';
+        $('#findCount').textContent = '';
+      } else if (typing) document.activeElement.blur();
+      else { stopLoading(); closeHistory(); closePop(); closeMenu(); }
+    }
   });
 }
 
@@ -989,9 +1248,11 @@ function init() {
     try {
       const saved = JSON.parse(localStorage.getItem('proxio.tabs') || '[]');
       if (Array.isArray(saved) && saved.length) {
-        saved.slice(0, 12).forEach(({ url, title }) => {
+        saved.slice(0, 12).forEach(({ url, title, pinned, zoom }) => {
           const tab = createTab();
           if (url && title) tab.title = title;
+          tab.pinned = Boolean(pinned);
+          if (zoom) tab.zoom = zoom;
           if (url) navigate(tab, url);
         });
         restored = true;

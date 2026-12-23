@@ -83,6 +83,7 @@ function makeContext() {
     console: { warn: (...args) => state.warnings.push(args) },
     setTimeout,
     clearTimeout,
+    Location: class Location {},
     URL: class extends URL {
       static createObjectURL(blob) {
         return `blob:mock-${state.blobs.length}`;
@@ -172,6 +173,16 @@ describe('shim runtime', () => {
     const { sandbox, state } = makeContext();
     await sandbox.fetch(new sandbox.URL('/textures/atlas.png', 'https://example.com/'));
     assert.equal(decodeProxyUrl(state.fetchCalls[0][0]), 'https://example.com/textures/atlas.png');
+  });
+
+  it('rewrites location.ancestorOrigins to the target origin', () => {
+    const { sandbox } = makeContext();
+    const list = Object.getOwnPropertyDescriptor(sandbox.Location.prototype, 'ancestorOrigins')?.get.call();
+    assert.ok(list, 'ancestorOrigins getter installed');
+    assert.equal(list.length, 1);
+    assert.equal(list[0], 'https://example.com');
+    assert.equal(list.item(0), 'https://example.com');
+    assert.equal(list.item(1), null);
   });
 
   it('re-roots URLs built from the proxied page address', async () => {
