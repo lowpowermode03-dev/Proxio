@@ -286,6 +286,57 @@ class CookieJar {
     this._persistSession(sessionId);
   }
 
+  /**
+   * Metadata for every stored cookie that applies to `host` (by domain
+   * match, regardless of path). Values are deliberately omitted: the
+   * site-data UI shows what a site holds, not the secrets themselves.
+   */
+  listForHost(sessionId, host) {
+    const h = String(host || '').toLowerCase();
+    const sess = this.sessions.get(sessionId);
+    if (!sess || !h) return [];
+    const now = Date.now();
+    const out = [];
+    for (const [domain, map] of sess) {
+      for (const [key, c] of map) {
+        if (c.expires !== null && c.expires <= now) {
+          map.delete(key);
+          continue;
+        }
+        if (!domainMatches(h, domain, c.hostOnly)) continue;
+        out.push({
+          name: c.name,
+          domain: c.domain,
+          hostOnly: c.hostOnly,
+          path: c.path,
+          secure: c.secure,
+          expires: c.expires,
+        });
+      }
+      if (map.size === 0) sess.delete(domain);
+    }
+    return out;
+  }
+
+  /** Drop every cookie that applies to `host`; returns how many went. */
+  clearForHost(sessionId, host) {
+    const h = String(host || '').toLowerCase();
+    const sess = this.sessions.get(sessionId);
+    if (!sess || !h) return 0;
+    let removed = 0;
+    for (const [domain, map] of sess) {
+      for (const [key, c] of [...map]) {
+        if (domainMatches(h, c.domain, c.hostOnly)) {
+          map.delete(key);
+          removed += 1;
+        }
+      }
+      if (map.size === 0) sess.delete(domain);
+    }
+    this._persistSession(sessionId);
+    return removed;
+  }
+
   prune() {
     // Periodic janitor: drop empty sessions / expired cookies.
     const now = Date.now();

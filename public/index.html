@@ -6,7 +6,7 @@
   <meta name="description" content="Proxio — a proxy-backed browser. Pages load through the Proxio server.">
   <title>Proxio</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css?v=9">
+  <link rel="stylesheet" href="/styles.css?v=10">
 </head>
 <body>
   <!-- Splash: shown on every load, fades out automatically. -->
@@ -42,6 +42,10 @@
       <symbol id="i-chev" viewBox="0 0 24 24" fill="currentColor"><path d="M7 10l5 5 5-5z"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m6 11 6 6 6-6"/><path d="M4 21h16"/></symbol>
       <symbol id="i-game" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8h12a4 4 0 0 1 4 4v3a4 4 0 0 1-6.7 2.8L13.5 15h-3L8.7 17.8A4 4 0 0 1 2 15v-3a4 4 0 0 1 4-4Z"/><path d="M7.5 10.5v4M5.5 12.5h4"/><circle cx="16" cy="11" r=".7" fill="currentColor" stroke="none"/><circle cx="18" cy="13.5" r=".7" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v4.5"/><path d="M9 3h6l-.7 6.2L17 13H7l2.7-3.8z"/></symbol>
+      <symbol id="i-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></symbol>
+      <symbol id="i-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M19 12l-7 7-7-7"/></symbol>
     </defs>
   </svg>
 
@@ -85,6 +89,11 @@
         <button data-menu="private-tab" role="menuitem"><svg class="ic"><use href="#i-eye-off"/></svg><span>New private tab</span><kbd>Ctrl+Shift+N</kbd></button>
         <button data-menu="game-mode" role="menuitem"><svg class="ic"><use href="#i-game"/></svg><span>Game mode</span><kbd>Ctrl+Shift+G</kbd></button>
         <button data-menu="bookmark" role="menuitem"><svg class="ic"><use href="#i-bookmark"/></svg><span>Bookmark this page</span><kbd>Ctrl+D</kbd></button>
+        <button data-menu="pin" role="menuitem"><svg class="ic"><use href="#i-pin"/></svg><span>Pin tab</span><kbd>Ctrl+Shift+P</kbd></button>
+        <button data-menu="fullscreen" role="menuitem"><svg class="ic"><use href="#i-full"/></svg><span>Fullscreen</span><kbd>F11</kbd></button>
+        <button data-menu="zoom-in" role="menuitem"><svg class="ic"><use href="#i-search"/></svg><span>Zoom in</span><kbd>Ctrl +</kbd></button>
+        <button data-menu="zoom-out" role="menuitem"><svg class="ic"><use href="#i-search"/></svg><span>Zoom out</span><kbd>Ctrl −</kbd></button>
+        <button data-menu="zoom-reset" role="menuitem"><svg class="ic"><use href="#i-search"/></svg><span>Reset zoom</span><kbd>Ctrl+0</kbd></button>
         <button data-menu="download" role="menuitem"><svg class="ic"><use href="#i-download"/></svg><span>Download page as .zip</span><kbd>Ctrl+S</kbd></button>
         <hr>
         <button data-menu="history" role="menuitem"><svg class="ic"><use href="#i-clock"/></svg><span>History</span></button>
@@ -120,7 +129,22 @@
         <dt>Loaded via</dt>
         <dd>Proxio server proxy</dd>
       </dl>
-      <button class="btn" id="btnCopyUrl">Copy site address</button>
+      <h4>Site data</h4>
+      <p class="pi-sub" id="piSiteDataSub">Cookies this site has stored in Proxio.</p>
+      <ul id="piCookieList" class="pi-cookies"></ul>
+      <div class="btn-row">
+        <button class="btn" id="btnCopyUrl">Copy site address</button>
+        <button class="btn danger" id="btnClearSiteData">Clear site data</button>
+      </div>
+    </div>
+
+    <!-- Find in page (Ctrl+F) -->
+    <div id="findBar" class="find-bar" hidden role="search" aria-label="Find in page">
+      <input id="findInput" type="text" placeholder="Find in page" aria-label="Find in page" autocomplete="off">
+      <span id="findCount" class="find-count"></span>
+      <button id="findPrev" class="icon-btn small" title="Previous (Shift+Enter)" aria-label="Previous match"><svg class="ic"><use href="#i-up"/></svg></button>
+      <button id="findNext" class="icon-btn small" title="Next (Enter)" aria-label="Next match"><svg class="ic"><use href="#i-down"/></svg></button>
+      <button id="findClose" class="icon-btn small" title="Close (Esc)" aria-label="Close find bar"><svg class="ic"><use href="#i-x"/></svg></button>
     </div>
 
     <div id="loadingBar"><span></span></div>
@@ -196,6 +220,6 @@
   </dialog>
 
   <div id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=9"></script>
+  <script src="/app.js?v=10"></script>
 </body>
 </html>

@@ -82,4 +82,35 @@ describe('CookieJar (domain/path/secure aware)', () => {
     jar.clearSession('a');
     assert.equal(jar.getHeader('a', 'example.com', '/', false), undefined);
   });
+
+  it('listForHost reports metadata without values, scoped by domain', () => {
+    const jar = new CookieJar();
+    jar.setFromHeaders('s1', 'accounts.google.com', '/', [
+      'SID=secret-value; Domain=.google.com; Path=/',
+      'HSID=host-secret; Path=/',
+    ]);
+    jar.setFromHeaders('s1', 'example.com', '/', ['x=1; Path=/']);
+    const www = jar.listForHost('s1', 'www.google.com');
+    assert.equal(www.length, 1, 'only the Domain cookie applies to www');
+    assert.equal(www[0].name, 'SID');
+    assert.equal(www[0].domain, 'google.com');
+    assert.equal(www[0].value, undefined, 'values never leak to the UI');
+    const accounts = jar.listForHost('s1', 'accounts.google.com');
+    assert.equal(accounts.length, 2);
+    assert.deepEqual(jar.listForHost('s1', 'unrelated.test'), []);
+    assert.deepEqual(jar.listForHost('no-such-session', 'example.com'), []);
+  });
+
+  it('clearForHost removes only the cookies that apply to the host', () => {
+    const jar = new CookieJar();
+    jar.setFromHeaders('s1', 'accounts.google.com', '/', [
+      'SID=1; Domain=.google.com; Path=/',
+      'HSID=2; Path=/',
+    ]);
+    jar.setFromHeaders('s1', 'example.com', '/', ['x=1; Path=/']);
+    assert.equal(jar.clearForHost('s1', 'www.google.com'), 1);
+    assert.equal(jar.listForHost('s1', 'accounts.google.com').length, 1, 'host-only cookie survives');
+    assert.equal(jar.clearForHost('s1', 'accounts.google.com'), 1);
+    assert.equal(jar.getHeader('s1', 'example.com', '/', false), 'x=1', 'other hosts untouched');
+  });
 });

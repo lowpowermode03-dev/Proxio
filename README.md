@@ -46,10 +46,15 @@ still be displayed when they permit proxied access.
 - Search: Google, Bing, DuckDuckGo, Brave — automatic URL vs. query detection
 - Keyboard: `Ctrl+T` new tab · `Ctrl+W` close · `Ctrl+L` address bar ·
   `Ctrl+R` refresh · `Ctrl+Shift+N` private · `Ctrl+Tab` cycle · `Alt+←/→` history
+- Find in page (`Ctrl+F`, highlighted matches, next/prev), per-tab zoom
+  (`Ctrl +` / `Ctrl −` / `Ctrl+0`), pinned tabs (`Ctrl+Shift+P`), fullscreen
+  (`F11`), and a page-info panel with per-site cookie data (view / clear)
 
 ### Privacy & settings
 - Private browsing mode (history + tab restore off for the session)
 - Opt-in history (local storage only), clear history / all data, clear proxy cookies
+- `Sec-GPC: 1` + `DNT: 1` sent upstream by default (disable with
+  `PROXIO_PRIVACY_HEADERS=0`); per-site cookie view/clear in page info
 - Dark / light themes, accent colours, animation toggle, search engine,
   homepage background
 
