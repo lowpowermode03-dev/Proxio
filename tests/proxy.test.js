@@ -1,0 +1,174 @@
+'use strict';
+
+// Env must be set BEFORE loading the server (config is read at require time).
+// Only these tests set ALLOW_PRIVATE so a local mock upstream on
+// 127.0.0.1 can be proxied.
+process.env.PROXIO_ALLOW_PRIVATE = 'true';
+process.env.PROXIO_PROXY_RATE_LIMIT = '1000';
+
+const { describe, it, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const { createApp } = require('../server');
+const { proxyUrl, fromBase64Url, rewriteHtml, rewriteCssUrls } = require('../src/rewriter');
+const { isBlockedIP } = require('../src/ssrf');
+
+let upstream, proxio, upstreamPort, base;
+
+before(async () => {
+  upstream = http.createServer((req, res) => {
+    if (req.url === '/') {
+      res.setHeader('Content-Type', 'text/html');
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader('Set-Cookie', 'session=abc123; Path=/');
+      res.end(`<!doctype html><html><head><title>Mock Site</title>
+        <link rel="stylesheet" href="/style.css"></head>
+        <body><h1>hello</h1><a href="/page2">next</a>
+        <img src="/img.png"><img src="https://example.com/x.png">
+        <script src="/app.js"></script></body></html>`);
+    } else if (req.url === '/style.css') {
+      res.setHeader('Content-Type', 'text/css');
+      res.end(`body{background:url(/bg.png)} @import "theme.css";`);
+    } else if (req.url === '/redirect') {
+      res.writeHead(302, { Location: '/final' });
+      res.end();
+    } else if (req.url === '/final') {
+      res.setHeader('Content-Type', 'text/html');
+      res.end('<title>Final</title><p>landed</p>');
+    } else if (req.url === '/echo-cookie') {
+      res.setHeader('Content-Type', 'text/plain');
+      res.end(req.headers.cookie || '');
+    } else if (req.url === '/echo-post') {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        res.setHeader('Content-Type', 'text/plain');
+        res.end(`${req.method}:${body}`);
+      });
+    } else if (req.url === '/img.png') {
+      res.setHeader('Content-Type', 'image/png');
+      res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    } else {
+      res.statusCode = 404;
+      res.end('nope');
+    }
+  });
+  await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+  upstreamPort = upstream.address().port;
+
+  proxio = createApp().listen(0, '127.0.0.1');
+  await new Promise((r) => proxio.once('listening', r));
+  base = `http://127.0.0.1:${proxio.address().port}`;
+});
+
+after(async () => {
+  await new Promise((r) => proxio.close(r));
+  await new Promise((r) => upstream.close(r));
+});
+
+async function get(path, opts) {
+  const res = await fetch(base + path, { redirect: 'manual', ...opts });
+  return { res, text: await res.text() };
+}
+
+describe('proxy engine', () => {
+  it('health endpoint works', async () => {
+    const { res, text } = await get('/api/health');
+    assert.equal(res.status, 200);
+    assert.equal(JSON.parse(text).name, 'Proxio');
+  });
+
+  it('rewrites HTML through the proxy and strips framing headers', async () => {
+    const target = `http://127.0.0.1:${upstreamPort}/`;
+    const { res, text } = await get('/proxy?u=' + proxyUrl(target).split('?u=')[1]);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('x-frame-options'), null);
+    assert.match(text, /href="\/proxy\?u=/);
+    assert.match(text, /src="\/proxy\?u=/);
+    assert.match(text, /__PROXIO_ORIGIN__/);
+    assert.match(text, /<title>Mock Site<\/title>/);
+    // Some rewritten href must point at the upstream /page2
+    const decoded = [...text.matchAll(/href="\/proxy\?u=([^"]+)"/g)].map((m) => fromBase64Url(m[1]));
+    assert.ok(decoded.includes(`http://127.0.0.1:${upstreamPort}/page2`), decoded.join(', '));
+  });
+
+  it('rewrites CSS urls and @import', async () => {
+    const target = `http://127.0.0.1:${upstreamPort}/style.css`;
+    const { text } = await get('/proxy?u=' + proxyUrl(target).split('?u=')[1]);
+    assert.match(text, /url\(\/proxy\?u=/);
+    assert.match(text, /@import "\/proxy\?u=/);
+    assert.ok(!text.includes('url(/bg.png)'));
+  });
+
+  it('follows redirects by returning a proxied Location', async () => {
+    const target = `http://127.0.0.1:${upstreamPort}/redirect`;
+    const { res } = await get('/proxy?u=' + proxyUrl(target).split('?u=')[1]);
+    assert.equal(res.status, 302);
+    const loc = res.headers.get('location');
+    assert.match(loc, /^\/proxy\?u=/);
+    assert.equal(fromBase64Url(loc.split('?u=')[1]), `http://127.0.0.1:${upstreamPort}/final`);
+  });
+
+  it('isolates cookies server-side', async () => {
+    const target = `http://127.0.0.1:${upstreamPort}/`;
+    const { res } = await get('/proxy?u=' + proxyUrl(target).split('?u=')[1]);
+    // set-cookie from upstream must not leak to the browser
+    assert.equal(res.headers.get('set-cookie')?.includes('session='), false);
+    const sid = res.headers.get('set-cookie');
+    const echo = await fetch(base + '/proxy?u=' + proxyUrl(`http://127.0.0.1:${upstreamPort}/echo-cookie`).split('?u=')[1], {
+      headers: { cookie: sid.split(';')[0] },
+    });
+    assert.match(await echo.text(), /session=abc123/);
+  });
+
+  it('forwards POST bodies', async () => {
+    const res = await fetch(base + '/proxy?u=' + proxyUrl(`http://127.0.0.1:${upstreamPort}/echo-post`).split('?u=')[1], {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: 'hello-form',
+      redirect: 'manual',
+    });
+    assert.equal(await res.text(), 'POST:hello-form');
+  });
+
+  it('streams binary assets untouched', async () => {
+    const res = await fetch(base + '/proxy?u=' + proxyUrl(`http://127.0.0.1:${upstreamPort}/img.png`).split('?u=')[1]);
+    assert.equal(res.status, 200);
+    assert.deepEqual([...Buffer.from(await res.arrayBuffer())], [0x89, 0x50, 0x4e, 0x47]);
+  });
+
+  it('rejects non-http(s) protocols', async () => {
+    const { res, text } = await get('/proxy?u=' + proxyUrl('file:///etc/passwd').split('?u=')[1]);
+    assert.equal(res.status, 400);
+    assert.match(text, /not allowed/);
+  });
+
+  it('rejects missing target', async () => {
+    const { res } = await get('/proxy');
+    assert.equal(res.status, 400);
+  });
+});
+
+describe('rewriter unit', () => {
+  it('rewriteHtml leaves data: / fragment refs alone', () => {
+    const out = rewriteHtml('<a href="#top">x</a><img src="data:image/png;base64,AAA">', 'https://example.com/');
+    assert.match(out, /href="#top"/);
+    assert.match(out, /data:image\/png/);
+  });
+  it('rewriteCssUrls resolves relative urls', () => {
+    const out = rewriteCssUrls('.a{background:url(img.png)}', 'https://example.com/css/main.css');
+    const m = out.match(/url\(([^)]+)\)/);
+    assert.equal(fromBase64Url(m[1].split('?u=')[1]), 'https://example.com/css/img.png');
+  });
+});
+
+describe('ssrf guards', () => {
+  it('blocks private and reserved IPs', () => {
+    for (const ip of ['127.0.0.1', '10.0.0.5', '192.168.1.1', '172.16.0.1', '169.254.169.254', '::1', 'fe80::1', 'fc00::1', '0.0.0.0']) {
+      assert.equal(isBlockedIP(ip), true, ip);
+    }
+    for (const ip of ['93.184.216.34', '8.8.8.8', '2606:4700:4700::1111']) {
+      assert.equal(isBlockedIP(ip), false, ip);
+    }
+  });
+});

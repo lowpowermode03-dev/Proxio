@@ -1,2 +1,178 @@
-# Proxio
-An website that stops extensions
+# ◈ Proxio — Your Web. Your Freedom.
+
+A modern, proxy-backed web browser that runs inside your browser. Proxio is
+**not** an `<iframe>` pointed at the destination site: every page is fetched,
+URL-rewritten and delivered by a Node.js / Express proxy server, so sites
+that refuse direct embedding (`X-Frame-Options`, CSP `frame-ancestors`) can
+still be displayed when they permit proxied access.
+
+> **Honest scope.** Proxio does not bypass browser extensions, paywalls,
+> captchas, DRM, WebAuthn, or a site's legal/access controls. It helps when
+> a site is reachable but direct embedding is blocked, and when you want a
+> clean, private browsing surface. Some sites will not work reliably — see
+> [Limitations](#limitations).
+
+## Features
+
+### Browser
+- **Real server-side proxy** — HTML, CSS and SVG are URL-rewritten; a runtime
+  shim routes `fetch`, `XMLHttpRequest`, `WebSocket`, `window.open`,
+  dynamic links/forms and injected elements through the proxy. JS bundles
+  are served as-is and their runtime requests are intercepted by the shim.
+- Back / Forward / Reload (becomes Stop while loading), loading progress bar,
+  address bar with lock/globe/search state, bookmarks bar, 3-dot menu
+- **Download page as .zip** (`Ctrl+S` or the 3-dot menu): fetches the page
+  and its CSS/JS/images, rewrites them to local files, and downloads a zip
+  with `index.html` + `assets/`
+- Unlimited tabs (device permitting): switch, close, rename (double-click),
+  middle-click to close, scroll to switch, per-tab history, favicons,
+  optional restore on reload
+- Compact monochrome chrome (IProxy-inspired): translucent blurred bars over
+  a customizable background, 12px tabs, bordered circular icon buttons
+- Homepage: engine selector inside the search pill, draggable favicon
+  shortcut tiles (add/edit/remove), recently-visited, pencil popover for
+  appearance, search and privacy
+- Search: Google, Bing, DuckDuckGo, Brave — automatic URL vs. query detection
+- Keyboard: `Ctrl+T` new tab · `Ctrl+W` close · `Ctrl+L` address bar ·
+  `Ctrl+R` refresh · `Ctrl+Shift+N` private · `Ctrl+Tab` cycle · `Alt+←/→` history
+
+### Privacy & settings
+- Private browsing mode (history + tab restore off for the session)
+- Opt-in history (local storage only), clear history / all data, clear proxy cookies
+- Dark / light themes, accent colours, animation toggle, search engine,
+  homepage background
+
+### Server security
+- SSRF protection: protocol allowlist (`http`/`https` only), DNS resolution
+  with private / loopback / link-local / CGNAT / metadata-IP blocking,
+  validated-IP connection pinning, redirect re-validation, no embedded
+  credentials, no proxying Proxio itself
+- Server-side, per-origin cookie isolation (cookies never leak to the browser)
+- Rate limiting, request timeouts, body / rewrite size limits
+- Optional shared access token (`PROXIO_ACCESS_TOKEN`)
+
+## Quick start
+
+```bash
+npm install
+npm run dev        # http://localhost:3000  (or: npm start)
+```
+
+Test the engine (spins up a local mock upstream):
+
+```bash
+npm test
+```
+
+## Configuration
+
+Copy `.env.example` to `.env` (real environment variables take precedence):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` / `HOST` | `3000` / `0.0.0.0` | Listen address |
+| `PROXIO_TIMEOUT_MS` | `15000` | Upstream timeout |
+| `PROXIO_MAX_REDIRECTS` | `10` | (Browser-followed proxied redirects) |
+| `PROXIO_MAX_REWRITE_BYTES` | `5242880` | Max buffered/rewritten response |
+| `PROXIO_MAX_BODY_BYTES` | `10485760` | Max proxied request body |
+| `PROXIO_PROXY_RATE_LIMIT` | `180` | Proxy requests / window / IP |
+| `PROXIO_RATE_WINDOW_MS` | `60000` | Rate-limit window |
+| `PROXIO_ACCESS_TOKEN` | _(empty)_ | Optional shared token (`?t=…` once) |
+| `PROXIO_ALLOW_PRIVATE` | `false` | **Local testing only** — disables SSRF IP blocking |
+
+## How it works
+
+```
+Browser ──► Proxio UI (public/) ──► /proxy?u=<base64url(target)>
+                                     │
+                                     ▼
+                        SSRF validation + DNS pinning
+                                     │
+                                     ▼
+                        fetch upstream (cookies held
+                        server-side, per origin)
+                                     │
+                                     ▼
+                        rewrite HTML/CSS/SVG + inject shim
+                                     │
+                                     ▼
+                        proxied document (same origin)
+```
+
+- Proxy URLs are `/proxy?u=<base64url>`; legacy `?url=<plain>` also works.
+- WebSockets use `/proxy-ws?u=<base64url(ws://…)>` (raw handshake + pipe).
+- Redirects are returned as proxied `Location` headers, so every hop is
+  re-validated and the address bar follows (read back via
+  `window.__PROXIO_PAGE_URL__`).
+- The cookie jar is in-memory per Proxio session (`proxio_sid`, HttpOnly).
+  Restarting the server clears sessions. Cookies are never logged.
+
+## Project structure
+
+```
+server.js              Express app factory + entry point
+src/config.js          Environment configuration
+src/ssrf.js            URL validation, IP blocking, DNS pinning
+src/proxyHandler.js    Fetch, redirect, cookie, rewrite, WebSocket proxy
+src/rewriter.js        HTML / CSS / SVG URL rewriting
+src/shim.js            Runtime shim injected into proxied pages
+src/cookies.js         Server-side per-origin cookie jar
+src/rateLimit.js       Fixed-window rate limiter
+public/index.html      Browser UI shell
+public/styles.css      Monochrome dark/light theme, translucent chrome
+public/app.js          Tabs, navigation, history, settings
+tests/proxy.test.js    Integration + unit tests
+api/index.js           Vercel serverless entry (best-effort, see below)
+Dockerfile             Container image
+```
+
+## Deployment
+
+Proxio needs a Node.js host that can run a long-lived process (WebSocket
+upgrades, in-memory cookie jar). Recommended: **Render, Railway, Fly.io,
+VPS, or Docker**.
+
+```bash
+# Docker
+docker build -t proxio . && docker run -p 3000:3000 proxio
+
+# Render / Railway / Fly: set PORT and run `npm start`.
+```
+
+Put it behind HTTPS and, if it is public, set `PROXIO_ACCESS_TOKEN` and/or
+host it privately. The rate limiter and cookie jar are per-process — run a
+single instance, or front multiple instances with shared auth.
+
+**Vercel:** `api/index.js` exposes the Express app as a serverless function
+for HTTP browsing, but serverless platforms time out long requests, do not
+support WebSocket upgrades, and reset the in-memory cookie jar — prefer a
+Node host for the full experience.
+
+## Limitations
+
+Proxio is broad, not universal. Expect issues with:
+
+- **Framing/security headers.** Proxio strips `X-Frame-Options` / CSP only
+  from documents the user explicitly navigates to through its own proxy —
+  it never disables a third-party policy for other purposes. Pages that
+  *detect* proxying and refuse to render will still refuse.
+- **Authentication.** Cookies/sessions work server-side, but OAuth flows,
+  MFA, WebAuthn/passkeys and sites that bind sessions to the client IP or
+  fingerprint will often fail.
+- **CORS / CSP in the page itself.** Same-origin proxies largely sidestep
+  CORS, but pages with strict CSP, service workers, or code that reads
+  `window.location` / `document.referrer` see the Proxio origin (the shim
+  exposes the real origin via `__PROXIO_ORIGIN__`).
+- **DRM & media.** Widevine/FairPlay video (YouTube Premium, Netflix, etc.),
+  signed URLs that expire, and download managers are unreliable.
+- **Anti-bot systems** (Cloudflare Turnstile, DataDome, …) may challenge
+  proxied traffic. Proxio does not solve captchas.
+- **Extensions.** Proxio only helps for sites your *browser* cannot embed;
+  extensions that block the Proxio server itself will still interfere.
+
+Test against sites that explicitly allow embedding/proxying first, and
+always respect a site's terms and access restrictions.
+
+## License
+
+MIT

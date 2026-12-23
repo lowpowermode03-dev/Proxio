@@ -1,0 +1,804 @@
+'use strict';
+
+/* Proxio frontend. Pages load ONLY through the Proxio server
+   (/proxy?u=…), never as direct iframes pointing at the destination.
+   Compact, monochrome UI inspired by IProxy's layout. */
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => [...document.querySelectorAll(sel)];
+const icon = (name, cls = '') => `<svg class="ic ${cls}"><use href="#i-${name}"/></svg>`;
+const escapeHtml = (s) =>
+  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const ENGINES = {
+  google:     { label: 'Google',       url: 'https://www.google.com/search?q=' },
+  duckduckgo: { label: 'DuckDuckGo',   url: 'https://duckduckgo.com/?q=' },
+  bing:       { label: 'Bing',         url: 'https://www.bing.com/search?q=' },
+  brave:      { label: 'Brave Search', url: 'https://search.brave.com/search?q=' },
+  yahoo:      { label: 'Yahoo',        url: 'https://search.yahoo.com/search?p=' },
+  yandex:     { label: 'Yandex',       url: 'https://yandex.com/search?text=' },
+  ecosia:     { label: 'Ecosia',       url: 'https://www.ecosia.org/search?q=' },
+};
+const SHORTCUTS = [
+  ['Example', 'https://example.org/'],
+  ['Wikipedia', 'https://en.wikipedia.org/'],
+  ['GitHub', 'https://github.com/'],
+  ['MDN', 'https://developer.mozilla.org/'],
+  ['Hacker News', 'https://news.ycombinator.com/'],
+  ['OpenStreetMap', 'https://www.openstreetmap.org/'],
+];
+// Background presets: id -> CSS background value ('' = plain theme bg)
+const BACKGROUNDS = [
+  ['black', 'Black', ''],
+  ['ink', 'Ink', '#111111'],
+  ['dots', 'Dots', 'radial-gradient(circle at 1px 1px, rgba(128,134,139,.3) 1px, transparent 0) 0 0 / 22px 22px'],
+  ['paper', 'Paper', '#e8e6e1'],
+];
+
+const DEFAULT_SETTINGS = {
+  theme: 'dark', engine: 'duckduckgo', animations: true,
+  history: true, rememberTabs: true, background: 'black',
+  backgroundColor: '', backgroundImage: '',
+};
+let settings = { ...DEFAULT_SETTINGS };
+try { settings = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('proxio.settings') || '{}') }; } catch {}
+
+let privateMode = false;
+let tabSeq = 0;
+let tabs = [];
+let activeTabId = null;
+let saveTabsTimer = null;
+let dragUrl = null;
+
+try {
+  const t = new URLSearchParams(location.search).get('t');
+  if (t) {
+    sessionStorage.setItem('proxio_token', t);
+    history.replaceState(null, '', location.pathname + location.hash);
+  }
+} catch {}
+
+function proxyUrl(target) {
+  const b64 = btoa(unescape(encodeURIComponent(target))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  let token = '';
+  try { token = sessionStorage.getItem('proxio_token') || ''; } catch {}
+  return `/proxy?u=${b64}${token ? '&t=' + encodeURIComponent(token) : ''}`;
+}
+function faviconFor(url) { try { return proxyUrl(new URL(url).origin + '/favicon.ico'); } catch { return ''; } }
+function hostOf(url) { try { return new URL(url).hostname; } catch { return url; } }
+function saveSettings() { try { localStorage.setItem('proxio.settings', JSON.stringify(settings)); } catch {} }
+
+/* ── Settings / background ── */
+function effectiveTheme() {
+  if (settings.theme === 'system') return matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  return settings.theme === 'light' ? 'light' : 'dark';
+}
+function applySettings() {
+  document.documentElement.dataset.theme = effectiveTheme();
+  document.body.classList.toggle('no-animations', !settings.animations);
+  $$('#themeSeg button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.themeVal === settings.theme)));
+  $('#setEngine').value = settings.engine;
+  $('#setAnimations').checked = settings.animations;
+  $('#setHistory').checked = settings.history;
+  $('#setRememberTabs').checked = settings.rememberTabs;
+  $('#bgColor').value = settings.backgroundColor || '#0a0a0a';
+  renderBgSwatches();
+  applyBackground();
+}
+function applyBackground() {
+  const bg = $('#bg');
+  if (settings.backgroundImage) bg.style.background = `url(${settings.backgroundImage}) center / cover no-repeat`;
+  else if (settings.backgroundColor) bg.style.background = settings.backgroundColor;
+  else bg.style.background = BACKGROUNDS.find(([id]) => id === settings.background)?.[2] || '';
+}
+function renderBgSwatches() {
+  $('#bgSwatches').innerHTML = BACKGROUNDS.map(([id, name, css]) =>
+    `<button class="sw ${settings.background === id && !settings.backgroundImage && !settings.backgroundColor ? 'selected' : ''}" title="${name}" data-bg="${id}" style="background:${css || '#0a0a0a'}" aria-label="${name}"></button>`).join('');
+}
+matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', () => {
+  if (settings.theme === 'system') applySettings();
+});
+
+/* ── Toast ── */
+let toastTimer;
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+}
+
+/* ── Shortcuts: defaults + custom, with order and hiding ── */
+function loadCustomShortcuts() { try { return JSON.parse(localStorage.getItem('proxio.shortcuts') || '[]'); } catch { return []; } }
+function saveCustomShortcuts(list) { try { localStorage.setItem('proxio.shortcuts', JSON.stringify(list)); } catch {} }
+function loadHiddenTiles() { try { return JSON.parse(localStorage.getItem('proxio.hiddenTiles') || '[]'); } catch { return []; } }
+function loadTileOrder() { try { return JSON.parse(localStorage.getItem('proxio.tileOrder') || '[]'); } catch { return []; } }
+function visibleShortcuts() {
+  const hidden = new Set(loadHiddenTiles());
+  const order = loadTileOrder();
+  const all = [...SHORTCUTS, ...loadCustomShortcuts().filter((s) => !SHORTCUTS.some(([n, u]) => u === s.url))];
+  const seen = new Set();
+  const uniq = all.filter(([n, u]) => hidden.has(u) ? false : (!seen.has(u) && seen.add(u)));
+  uniq.sort((a, b) => {
+    const ia = order.indexOf(a[1]), ib = order.indexOf(b[1]);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    return 0;
+  });
+  return uniq;
+}
+function normalizeUrl(raw) {
+  raw = String(raw || '').trim();
+  if (!raw) return null;
+  return /^https?:\/\//i.test(raw) ? raw : 'https://' + raw;
+}
+
+/* ── Bookmarks (local storage only) ── */
+function loadBookmarks() {
+  try {
+    const raw = localStorage.getItem('proxio.bookmarks');
+    if (raw === null) {
+      const seed = [
+        { name: 'Wikipedia', url: 'https://en.wikipedia.org/' },
+        { name: 'GitHub', url: 'https://github.com/' },
+        { name: 'MDN', url: 'https://developer.mozilla.org/' },
+      ];
+      localStorage.setItem('proxio.bookmarks', JSON.stringify(seed));
+      return seed;
+    }
+    return JSON.parse(raw);
+  } catch { return []; }
+}
+function saveBookmarks(list) { try { localStorage.setItem('proxio.bookmarks', JSON.stringify(list)); } catch {} }
+function isBookmarked(url) { return loadBookmarks().some((b) => b.url === url); }
+function toggleBookmark(tab) {
+  if (!tab?.url) return;
+  const list = loadBookmarks();
+  const i = list.findIndex((b) => b.url === tab.url);
+  if (i >= 0) { list.splice(i, 1); toast('Bookmark removed'); }
+  else { list.unshift({ name: tab.title || hostOf(tab.url), url: tab.url }); toast('Bookmarked'); }
+  saveBookmarks(list);
+  renderBookmarks();
+  syncToolbar();
+}
+
+/* ── History (local storage only, opt-in) ── */
+function loadHistory() { try { return JSON.parse(localStorage.getItem('proxio.history') || '[]'); } catch { return []; } }
+function recordHistory(url, title) {
+  if (!settings.history || privateMode) return;
+  try {
+    const list = loadHistory().filter((h) => h.url !== url);
+    list.unshift({ url, title: title || url, at: Date.now() });
+    localStorage.setItem('proxio.history', JSON.stringify(list.slice(0, 200)));
+  } catch {}
+}
+function clearHistory() { localStorage.removeItem('proxio.history'); renderHistory(); toast('History cleared'); }
+
+/* ── Tabs ── */
+function activeTab() { return tabs.find((t) => t.id === activeTabId) || tabs[0]; }
+function createTab(url) {
+  const tab = { id: ++tabSeq, history: [], index: -1, title: 'New Tab', favicon: '', url: null, loading: false, pane: null, iframe: null, progressTimer: null };
+  tabs.push(tab);
+  tab.pane = document.createElement('div');
+  tab.pane.className = 'pane';
+  tab.pane.dataset.tabId = tab.id;
+  $('#viewport').appendChild(tab.pane);
+  renderTabs();
+  activateTab(tab.id);
+  if (url) navigate(tab, url); else showHome(tab);
+  scheduleSaveTabs();
+  return tab;
+}
+function activateTab(id) {
+  activeTabId = id;
+  const tab = activeTab();
+  tabs.forEach((t) => t.pane?.classList.toggle('active', t.id === id));
+  $$('.tab').forEach((el) => el.classList.toggle('active', Number(el.dataset.tabId) === id));
+  syncToolbar();
+  if (tab) {
+    $('#addressBar').value = tab.url || '';
+    $('#btnClearAddress').classList.toggle('hidden', !tab.url);
+  }
+}
+function closeTab(id) {
+  const idx = tabs.findIndex((t) => t.id === id);
+  if (idx < 0) return;
+  const [tab] = tabs.splice(idx, 1);
+  clearInterval(tab.progressTimer);
+  tab.pane?.remove();
+  if (!tabs.length) { createTab(); return; }
+  // Re-render unconditionally: activateTab() only toggles classes, so
+  // closing the *active* tab used to leave its tab element behind.
+  if (activeTabId === id) activateTab(tabs[Math.max(0, idx - 1)].id);
+  renderTabs();
+  scheduleSaveTabs();
+}
+function renderTabs() {
+  $('#tabs').innerHTML = tabs.map((t) => `
+    <div class="tab ${t.id === activeTabId ? 'active' : ''}" data-tab-id="${t.id}" role="tab" title="${escapeHtml(t.title)}">
+      <span class="tab-favicon">${t.favicon ? `<img src="${escapeHtml(t.favicon)}" alt="">` : icon('globe')}</span>
+      ${t.loading ? '<span class="tab-spinner"></span>' : ''}
+      <span class="tab-title">${escapeHtml(t.title)}</span>
+      <button class="tab-close" data-close="${t.id}" aria-label="Close tab">${icon('x')}</button>
+    </div>`).join('');
+  $$('#tabs .tab').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('[data-close]')) closeTab(Number(e.target.closest('[data-close]').dataset.close));
+      else activateTab(Number(el.dataset.tabId));
+    });
+    el.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(Number(el.dataset.tabId)); });
+    el.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const i = tabs.findIndex((t) => t.id === Number(el.dataset.tabId));
+      activateTab(tabs[(i + (e.deltaY > 0 ? 1 : -1) + tabs.length) % tabs.length].id);
+    }, { passive: false });
+    el.addEventListener('dblclick', () => {
+      const t = tabs.find((x) => x.id === Number(el.dataset.tabId));
+      if (t) { const name = prompt('Rename tab', t.title); if (name) t.title = name; renderTabs(); }
+    });
+  });
+  syncToolbar();
+}
+function scheduleSaveTabs() {
+  clearTimeout(saveTabsTimer);
+  saveTabsTimer = setTimeout(() => {
+    if (!settings.rememberTabs || !settings.history || privateMode) return;
+    try { localStorage.setItem('proxio.tabs', JSON.stringify(tabs.filter((t) => t.url).map((t) => ({ url: t.url, title: t.title })))); } catch {}
+  }, 300);
+}
+
+/* ── Download page as .zip (Ctrl+S style) ── */
+function downloadPage(url) {
+  const target = url || activeTab()?.url;
+  if (!target) return;
+  const a = document.createElement('a');
+  a.href = `/api/download?u=${btoa(unescape(encodeURIComponent(target))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+  a.download = '';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  toast('Preparing download…');
+}
+function downloadCurrentPage() {
+  const tab = activeTab();
+  if (tab?.url) { downloadPage(tab.url); return; }
+  const raw = prompt('Enter a web address to download as .zip');
+  if (raw) downloadPage(normalizeUrl(raw));
+}
+
+/* ── Navigation ── */
+function isUrlLike(input) { return !/\s/.test(input) && /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/\S*)?$/i.test(input); }
+function parseInput(input) {
+  input = String(input || '').trim();
+  if (!input) return null;
+  if (/^https?:\/\//i.test(input)) return input;
+  if (isUrlLike(input)) return 'https://' + input;
+  return (ENGINES[settings.engine]?.url || ENGINES.duckduckgo.url) + encodeURIComponent(input);
+}
+function navigate(tab, input) {
+  const target = parseInput(input);
+  if (!target) return;
+  tab.history = tab.history.slice(0, tab.index + 1);
+  tab.history.push(target);
+  tab.index = tab.history.length - 1;
+  loadUrl(tab, target);
+}
+function loadUrl(tab, target) {
+  tab.url = target;
+  tab.title = hostOf(target);
+  tab.loading = true;
+  renderTabs();
+  startProgress(tab);
+  tab.pane.innerHTML = '';
+  const iframe = document.createElement('iframe');
+  iframe.src = proxyUrl(target);
+  iframe.setAttribute('allow', 'camera; microphone; geolocation; clipboard-write; autoplay; encrypted-media; fullscreen');
+  iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-presentation');
+  iframe.title = tab.title;
+  tab.iframe = iframe;
+  iframe.addEventListener('load', () => onIframeLoad(tab));
+  tab.pane.appendChild(iframe);
+  if (tab.id === activeTabId) {
+    $('#addressBar').value = target;
+    $('#btnClearAddress').classList.remove('hidden');
+  }
+  syncToolbar();
+}
+function onIframeLoad(tab) {
+  stopProgress(tab);
+  tab.loading = false;
+  renderTabs();
+  syncToolbar();
+  setTimeout(() => {
+    try {
+      const doc = tab.iframe?.contentDocument;
+      if (!doc) return;
+      if (doc.title) tab.title = doc.title;
+      const finalUrl = tab.iframe.contentWindow?.__PROXIO_PAGE_URL__;
+      if (finalUrl && finalUrl !== tab.url) {
+        tab.history = tab.history.slice(0, tab.index + 1);
+        tab.history.push(finalUrl);
+        tab.index = tab.history.length - 1;
+        tab.url = finalUrl;
+        if (tab.id === activeTabId) $('#addressBar').value = finalUrl;
+      }
+      recordHistory(tab.url, tab.title);
+      detectFavicon(tab);
+      renderTabs();
+      scheduleSaveTabs();
+    } catch {}
+  }, 60);
+}
+function detectFavicon(tab) {
+  try {
+    const img = new Image();
+    img.onload = () => { if (img.naturalWidth > 0) { tab.favicon = faviconFor(tab.url); renderTabs(); } };
+    img.src = faviconFor(tab.url);
+  } catch {}
+}
+function showHome(tab) {
+  tab.url = null; tab.title = 'New Tab'; tab.loading = false; tab.iframe = null;
+  clearInterval(tab.progressTimer);
+  tab.pane.innerHTML = homeHtml();
+  wireHome(tab);
+  renderTabs();
+  syncToolbar();
+  if (tab.id === activeTabId) {
+    $('#addressBar').value = '';
+    $('#btnClearAddress').classList.add('hidden');
+    $('#loadingBar').className = '';
+  }
+}
+function engineFavicon(engineKey) {
+  try { return faviconFor(new URL(ENGINES[engineKey].url).origin + '/'); } catch { return ''; }
+}
+function homeHtml() {
+  const recent = [];
+  const seen = new Set();
+  if (settings.history && !privateMode) {
+    for (const h of loadHistory()) {
+      const host = hostOf(h.url);
+      if (seen.has(host)) continue;
+      seen.add(host); recent.push(h);
+      if (recent.length >= 4) break;
+    }
+  }
+  return `
+  <div class="home">
+    <div class="home-brand"><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#111111"/><g fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"><path d="M20 20h24a6 6 0 0 1 6 6v6a10 10 0 0 1-10 10H28a8 8 0 0 1-8-8v-8a8 8 0 0 1 8-8h4"/><circle cx="44" cy="42" r="5" fill="#fff" stroke="none"/></g></svg>Proxio</div>
+    <form class="home-search" data-home-search>
+      <label class="box big">
+        <span class="engine">
+          <button type="button" class="eng-btn" data-eng-btn aria-haspopup="menu" aria-expanded="false" title="Choose search engine">
+            <img src="${engineFavicon(settings.engine)}" alt="" onerror="this.remove()"><span class="nm">${ENGINES[settings.engine].label}</span>${icon('chev')}
+          </button>
+          <span class="eng-menu" data-eng-menu role="menu" aria-label="Search engine" hidden>
+            ${Object.entries(ENGINES).map(([key, eng]) =>
+              `<button type="button" role="menuitemradio" data-engine="${key}" aria-checked="${key === settings.engine}"><img src="${engineFavicon(key)}" alt="" onerror="this.remove()"><span>${eng.label}</span></button>`).join('')}
+          </span>
+        </span>
+        <span class="search-ic">${icon('search')}</span>
+        <input type="text" placeholder="Search or enter a web address" aria-label="Search or enter a web address">
+      </label>
+    </form>
+    <div class="tiles" data-tiles>
+      ${visibleShortcuts().map(([name, url]) => `
+        <div class="tile" data-url="${escapeHtml(url)}" tabindex="0" role="link" draggable="true" title="${escapeHtml(name)}">
+          <div class="ico">${escapeHtml(name[0]?.toUpperCase() || '·')}<img src="${faviconFor(url)}" alt="" onerror="this.remove()"></div>
+          <div class="name">${escapeHtml(name)}</div>
+          <div class="actions">
+            <button data-edit-tile aria-label="Edit shortcut">${icon('pencil')}</button>
+            <button data-del-tile aria-label="Remove shortcut">${icon('x')}</button>
+          </div>
+        </div>`).join('')}
+      <button class="tile add-tile" data-add-shortcut>
+        <div class="ico">${icon('plus')}</div><div class="name">Add</div>
+      </button>
+    </div>
+    ${recent.length ? `<div class="recent"><h3>Recently visited</h3>${recent.map((h) =>
+      `<button class="recent-item" data-shortcut="${escapeHtml(h.url)}"><img src="${faviconFor(h.url)}" alt="" onerror="this.remove()"><span class="r-main"><span class="r-title">${escapeHtml(h.title || h.url)}</span><br><span class="r-host">${escapeHtml(hostOf(h.url))}</span></span></button>`).join('')}</div>` : ''}
+    <p class="home-foot">Pages load through the Proxio server, so sites that block<br>direct embedding can still open here. Not every site will work.</p>
+  </div>`;
+}
+function wireHome(tab) {
+  const form = tab.pane.querySelector('[data-home-search]');
+  form?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    navigate(tab, form.querySelector('input').value);
+  });
+  form?.querySelector('input')?.focus();
+
+  // Search-engine dropdown (inside the home search box)
+  const engBtn = form?.querySelector('[data-eng-btn]');
+  const engMenu = form?.querySelector('[data-eng-menu]');
+  engBtn?.addEventListener('click', (e) => {
+    e.preventDefault();
+    const open = engMenu.hidden;
+    engMenu.hidden = !open;
+    engBtn.setAttribute('aria-expanded', String(open));
+  });
+  engMenu?.querySelectorAll('[data-engine]').forEach((btn) => btn.addEventListener('click', () => {
+    settings.engine = btn.dataset.engine;
+    saveSettings();
+    engMenu.hidden = true;
+    engBtn.setAttribute('aria-expanded', 'false');
+    showHome(tab); // refresh selector label + checkmarks
+    toast(`Search engine: ${ENGINES[settings.engine].label}`);
+  }));
+
+  tab.pane.querySelectorAll('.tile[data-url]').forEach((tile) => {
+    tile.addEventListener('click', (e) => {
+      if (e.target.closest('[data-edit-tile]') || e.target.closest('[data-del-tile]')) return;
+      navigate(tab, tile.dataset.url);
+    });
+    tile.addEventListener('keydown', (e) => { if (e.key === 'Enter') navigate(tab, tile.dataset.url); });
+    tile.querySelector('[data-edit-tile]')?.addEventListener('click', () => {
+      const current = visibleShortcuts().find(([, u]) => u === tile.dataset.url);
+      if (current) openShortcutDialog({ name: current[0], url: current[1], editUrl: current[1] });
+    });
+    tile.querySelector('[data-del-tile]')?.addEventListener('click', () => {
+      removeShortcut(tile.dataset.url);
+      showHome(tab);
+    });
+    // Drag to reorder
+    tile.addEventListener('dragstart', () => { dragUrl = tile.dataset.url; tile.classList.add('dragging'); });
+    tile.addEventListener('dragend', () => { tile.classList.remove('dragging'); $$('.tile.drag-over').forEach((el) => el.classList.remove('drag-over')); });
+    tile.addEventListener('dragover', (e) => { e.preventDefault(); tile.classList.add('drag-over'); });
+    tile.addEventListener('dragleave', () => tile.classList.remove('drag-over'));
+    tile.addEventListener('drop', (e) => {
+      e.preventDefault();
+      if (!dragUrl || dragUrl === tile.dataset.url) return;
+      const order = visibleShortcuts().map(([, u]) => u);
+      order.splice(order.indexOf(dragUrl), 1);
+      order.splice(order.indexOf(tile.dataset.url), 0, dragUrl);
+      try { localStorage.setItem('proxio.tileOrder', JSON.stringify(order)); } catch {}
+      showHome(tab);
+    });
+  });
+  tab.pane.querySelector('[data-add-shortcut]')?.addEventListener('click', () => openShortcutDialog({}));
+  tab.pane.querySelectorAll('[data-shortcut]').forEach((btn) =>
+    btn.addEventListener('click', () => navigate(tab, btn.dataset.shortcut)));
+}
+function removeShortcut(url) {
+  const custom = loadCustomShortcuts().filter((s) => s.url !== url);
+  saveCustomShortcuts(custom);
+  if (custom.length !== loadCustomShortcuts().length || !SHORTCUTS.some(([, u]) => u === url)) return;
+  // Built-in: hide it rather than deleting the default.
+  const hidden = loadHiddenTiles();
+  if (!hidden.includes(url)) try { localStorage.setItem('proxio.hiddenTiles', JSON.stringify([...hidden, url])); } catch {}
+}
+function goBack() { const tab = activeTab(); if (tab.index > 0) { tab.index -= 1; loadUrl(tab, tab.history[tab.index]); } }
+function goForward() { const tab = activeTab(); if (tab.index < tab.history.length - 1) { tab.index += 1; loadUrl(tab, tab.history[tab.index]); } }
+function refresh() {
+  const tab = activeTab();
+  if (!tab.url) { showHome(tab); return; }
+  loadUrl(tab, tab.history[tab.index] || tab.url);
+}
+function stopLoading() {
+  const tab = activeTab();
+  if (!tab?.loading) return;
+  stopProgress(tab);
+  tab.loading = false;
+  if (tab.iframe) tab.iframe.src = 'about:blank';
+  renderTabs(); syncToolbar();
+}
+function startProgress(tab) {
+  if (tab.id !== activeTabId) return;
+  const bar = $('#loadingBar');
+  let pct = 12;
+  bar.querySelector('span').style.width = pct + '%';
+  clearInterval(tab.progressTimer);
+  tab.progressTimer = setInterval(() => {
+    pct = Math.min(85, pct + Math.random() * 14);
+    bar.querySelector('span').style.width = pct + '%';
+  }, 260);
+}
+function stopProgress(tab) {
+  clearInterval(tab.progressTimer);
+  if (tab.id === activeTabId) $('#loadingBar span').style.width = '0';
+}
+function syncToolbar() {
+  const tab = activeTab();
+  $('#btnBack').disabled = !tab || tab.index <= 0;
+  $('#btnForward').disabled = !tab || tab.index >= tab.history.length - 1;
+  $('#btnReload').innerHTML = icon(tab?.loading ? 'stop' : 'reload');
+  $('#btnReload').title = tab?.loading ? 'Stop loading (Esc)' : 'Reload (Ctrl+R)';
+  const isHome = !tab?.url;
+  $('#addrIcon').innerHTML = icon(isHome ? 'search' : (/^https:/i.test(tab.url) ? 'lock' : 'globe'));
+  const bookmarked = Boolean(tab?.url && isBookmarked(tab.url));
+  $('#btnStar').classList.toggle('on', bookmarked);
+  $('#btnStar').innerHTML = icon(bookmarked ? 'star-fill' : 'star');
+  $('#btnStar').title = bookmarked ? 'Remove bookmark' : 'Bookmark this page';
+  $('#btnPrivate').classList.toggle('on', privateMode);
+  // Pencil FAB only on the new-tab page, like IProxy.
+  $('#penBtn').classList.toggle('hidden', !isHome);
+  $('#penBtn').setAttribute('aria-expanded', String(!$('#pop').hidden));
+}
+
+/* ── Bookmarks chips ── */
+function renderBookmarks() {
+  const bar = $('#bookmarksBar');
+  const list = loadBookmarks();
+  bar.classList.toggle('has', list.length > 0);
+  bar.hidden = list.length === 0;
+  bar.innerHTML = list.map((b) => `
+    <span class="chip">
+      <button class="bookmark-open" data-bookmark="${escapeHtml(b.url)}">
+        <img src="${faviconFor(b.url)}" alt="" onerror="this.outerHTML='<span class=&quot;fallback&quot;>${escapeHtml(b.name[0]?.toUpperCase() || '·')}</span>'">
+        <span>${escapeHtml(b.name)}</span>
+      </button>
+      <button class="x" data-remove-bookmark="${escapeHtml(b.url)}" aria-label="Remove bookmark">×</button>
+    </span>`).join('');
+  bar.querySelectorAll('[data-bookmark]').forEach((b) =>
+    b.addEventListener('click', () => navigate(activeTab(), b.dataset.bookmark)));
+  bar.querySelectorAll('[data-remove-bookmark]').forEach((x) => x.addEventListener('click', () => {
+    saveBookmarks(loadBookmarks().filter((b) => b.url !== x.dataset.removeBookmark));
+    renderBookmarks(); syncToolbar();
+  }));
+}
+
+/* ── History panel (slim) ── */
+function dayLabel(at) {
+  const d = new Date(at), today = new Date();
+  const start = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  if (start(d) === start(today)) return 'Today';
+  if (start(today) - start(d) === 86400000) return 'Yesterday';
+  return d.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
+}
+function renderHistory() {
+  const list = $('#historyList');
+  const items = loadHistory();
+  if (!items.length) {
+    list.innerHTML = `<p class="empty-note">${settings.history ? 'No history yet. Pages you visit will appear here.' : 'History saving is off. Turn it on in the customize popover to keep a record of visits.'}</p>`;
+    return;
+  }
+  let html = '', lastDay = '';
+  items.forEach((h, i) => {
+    const day = dayLabel(h.at);
+    if (day !== lastDay) { html += `<div class="hist-day">${day}</div>`; lastDay = day; }
+    html += `<button class="history-item" data-hist="${escapeHtml(h.url)}">
+      <img src="${faviconFor(h.url)}" alt="" onerror="this.remove()">
+      <span class="h-main"><span class="h-title">${escapeHtml(h.title || h.url)}</span><br><span class="h-url">${escapeHtml(h.url)}</span></span>
+      <span class="h-time">${new Date(h.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span>
+      <span class="hist-del" data-del-hist="${i}" title="Remove">${icon('x')}</span>
+    </button>`;
+  });
+  list.innerHTML = html;
+  list.querySelectorAll('[data-hist]').forEach((btn) => btn.addEventListener('click', (e) => {
+    if (e.target.closest('[data-del-hist]')) return;
+    closeHistory(); navigate(activeTab(), btn.dataset.hist);
+  }));
+  list.querySelectorAll('[data-del-hist]').forEach((btn) => btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const list = loadHistory();
+    list.splice(Number(btn.dataset.delHist), 1);
+    localStorage.setItem('proxio.history', JSON.stringify(list));
+    renderHistory();
+  }));
+}
+function openHistory() { $('#historyPanel').hidden = false; renderHistory(); }
+function closeHistory() { $('#historyPanel').hidden = true; }
+
+/* ── Popover & menu ── */
+function openPop() {
+  $('#pop').hidden = false;
+  $('#penBtn').setAttribute('aria-expanded', 'true');
+}
+function closePop() {
+  $('#pop').hidden = true;
+  $('#penBtn').setAttribute('aria-expanded', 'false');
+}
+function openMenu() { $('#menu').hidden = false; $('#btnMenu').setAttribute('aria-expanded', 'true'); }
+function closeMenu() { $('#menu').hidden = true; $('#btnMenu').setAttribute('aria-expanded', 'false'); }
+function toggleMenu() { $('#menu').hidden ? openMenu() : closeMenu(); }
+
+/* ── Shortcut dialog ── */
+function openShortcutDialog({ name = '', url = '', editUrl = null } = {}) {
+  const dlg = $('#shortcutDialog');
+  $('#dlgTitle').textContent = editUrl ? 'Edit shortcut' : 'Add shortcut';
+  $('#dlgSubmit').textContent = editUrl ? 'Save' : 'Add';
+  $('#dlgName').value = name;
+  $('#dlgUrl').value = url;
+  dlg.dataset.editUrl = editUrl || '';
+  dlg.showModal();
+  setTimeout(() => $('#dlgName').focus(), 30);
+}
+function submitShortcutDialog() {
+  const dlg = $('#shortcutDialog');
+  const name = $('#dlgName').value.trim();
+  const url = normalizeUrl($('#dlgUrl').value);
+  if (!name || !url) return false;
+  const editUrl = dlg.dataset.editUrl;
+  let custom = loadCustomShortcuts();
+  if (editUrl) {
+    const isDefault = SHORTCUTS.some(([, u]) => u === editUrl);
+    if (isDefault) {
+      // Editing a built-in: unhide it, store a custom override, drop hidden.
+      const hidden = loadHiddenTiles().filter((u) => u !== editUrl);
+      try { localStorage.setItem('proxio.hiddenTiles', JSON.stringify(hidden)); } catch {}
+      custom = custom.filter((s) => s.url !== editUrl);
+      custom.push({ name, url });
+    } else {
+      custom = custom.map((s) => (s.url === editUrl ? { name, url } : s));
+    }
+  } else if (!custom.some((s) => s.url === url)) {
+    custom.push({ name, url });
+  }
+  saveCustomShortcuts(custom);
+  const tab = activeTab();
+  if (tab?.url === null) showHome(tab);
+  toast(editUrl ? 'Shortcut updated' : 'Shortcut added');
+  return true;
+}
+
+/* ── Private mode ── */
+function togglePrivate(force) {
+  privateMode = force !== undefined ? force : !privateMode;
+  $('#privateBanner').classList.toggle('hidden', !privateMode);
+  syncToolbar();
+  toast(privateMode ? 'Private browsing on — history and tabs won’t be saved' : 'Private browsing off');
+}
+
+/* ── Events ── */
+function wireEvents() {
+  $('#btnNewTab').addEventListener('click', () => createTab());
+  $('#btnBack').addEventListener('click', goBack);
+  $('#btnForward').addEventListener('click', goForward);
+  $('#btnHome').addEventListener('click', () => { const t = activeTab(); t.history = []; t.index = -1; showHome(t); });
+  $('#btnReload').addEventListener('click', () => { activeTab()?.loading ? stopLoading() : refresh(); });
+  $('#btnPrivate').addEventListener('click', () => togglePrivate());
+  $('#btnPrivateOff').addEventListener('click', () => togglePrivate(false));
+  $('#btnHistory').addEventListener('click', openHistory);
+  $('[data-close-history]').addEventListener('click', closeHistory);
+  $('#btnStar').addEventListener('click', () => toggleBookmark(activeTab()));
+  $('#btnMenu').addEventListener('click', (e) => { e.stopPropagation(); toggleMenu(); });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#menu') && !e.target.closest('#btnMenu')) closeMenu();
+    if (!e.target.closest('#pop') && !e.target.closest('#penBtn')) closePop();
+    if (!e.target.closest('[data-eng-menu]') && !e.target.closest('[data-eng-btn]')) {
+      $$('[data-eng-menu]').forEach((m) => m.hidden = true);
+      $$('[data-eng-btn]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+    }
+  });
+
+  $$('#menu [data-menu]').forEach((btn) => btn.addEventListener('click', () => {
+    const action = btn.dataset.menu;
+    closeMenu();
+    const tab = activeTab();
+    if (action === 'new-tab') createTab();
+    if (action === 'private-tab') { togglePrivate(true); createTab(); }
+    if (action === 'bookmark') toggleBookmark(tab);
+    if (action === 'download') downloadPage(tab?.url);
+    if (action === 'history') openHistory();
+    if (action === 'settings' || action === 'about') openPop();
+    if (action === 'clear') clearAllData();
+  }));
+
+  $('#btnClearAddress').addEventListener('click', () => {
+    $('#addressBar').value = ''; $('#btnClearAddress').classList.add('hidden'); $('#addressBar').focus();
+  });
+  $('#addressForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const tab = activeTab();
+    if (!tab) return;
+    const value = $('#addressBar').value.trim();
+    if (!value) { tab.history = []; tab.index = -1; showHome(tab); return; }
+    navigate(tab, value);
+  });
+  $('#addressBar').addEventListener('input', (e) =>
+    $('#btnClearAddress').classList.toggle('hidden', !e.target.value));
+  $('#addressBar').addEventListener('focus', (e) => e.target.select());
+
+  // Pencil FAB + popover
+  $('#penBtn').addEventListener('click', (e) => { e.stopPropagation(); $('#pop').hidden ? openPop() : closePop(); });
+  $$('#themeSeg button').forEach((b) => b.addEventListener('click', () => {
+    settings.theme = b.dataset.themeVal; saveSettings(); applySettings();
+  }));
+  $('#setEngine').addEventListener('change', (e) => {
+    settings.engine = e.target.value; saveSettings(); applySettings();
+    toast(`Search engine: ${ENGINES[settings.engine].label}`);
+  });
+  $('#setAnimations').addEventListener('change', (e) => { settings.animations = e.target.checked; saveSettings(); applySettings(); });
+  $('#setHistory').addEventListener('change', (e) => {
+    settings.history = e.target.checked; saveSettings();
+    if (!settings.history) localStorage.removeItem('proxio.history');
+    applySettings();
+    toast(settings.history ? 'History saving on' : 'History saving off — stored history cleared');
+  });
+  $('#setRememberTabs').addEventListener('change', (e) => {
+    settings.rememberTabs = e.target.checked; saveSettings();
+    if (!settings.rememberTabs) localStorage.removeItem('proxio.tabs');
+  });
+  $('#bgSwatches').addEventListener('click', (e) => {
+    const sw = e.target.closest('[data-bg]'); if (!sw) return;
+    settings.background = sw.dataset.bg; settings.backgroundImage = ''; settings.backgroundColor = '';
+    saveSettings(); applySettings();
+    $('#bgMsg').textContent = '';
+  });
+  $('#bgColor').addEventListener('input', (e) => {
+    settings.backgroundColor = e.target.value; settings.backgroundImage = '';
+    saveSettings(); applyBackground(); renderBgSwatches();
+  });
+  $('#bgUpload').addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) { $('#bgMsg').textContent = 'Image too large (max 2 MB).'; return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      settings.backgroundImage = String(reader.result);
+      settings.backgroundColor = '';
+      try { localStorage.setItem('proxio.settings', JSON.stringify(settings)); }
+      catch { $('#bgMsg').textContent = 'Image too large to store.'; return; }
+      applySettings(); $('#bgMsg').textContent = 'Background updated.';
+    };
+    reader.readAsDataURL(file);
+  });
+
+  async function clearAllData() {
+    if (!confirm('Clear history, bookmarks, saved tabs, settings and Proxio proxy cookies?')) return;
+    ['proxio.history', 'proxio.bookmarks', 'proxio.tabs', 'proxio.settings', 'proxio.shortcuts', 'proxio.hiddenTiles', 'proxio.tileOrder']
+      .forEach((k) => localStorage.removeItem(k));
+    try { await fetch('/api/cookies/clear', { method: 'POST' }); } catch {}
+    settings = { ...DEFAULT_SETTINGS };
+    saveSettings(); applySettings(); renderBookmarks(); renderHistory();
+    const tab = activeTab();
+    if (tab) showHome(tab);
+    toast('Browsing data cleared');
+  }
+  $('#btnClearHistory').addEventListener('click', clearHistory);
+  $('#btnClearHistory2').addEventListener('click', clearHistory);
+  $('#btnClearAll').addEventListener('click', clearAllData);
+
+  // Shortcut dialog
+  $('#dlgCancel').addEventListener('click', () => $('#shortcutDialog').close());
+  $('#shortcutForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (submitShortcutDialog()) $('#shortcutDialog').close();
+  });
+
+  document.addEventListener('keydown', (e) => {
+    const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '');
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't') { e.preventDefault(); createTab(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w') { e.preventDefault(); if (tabs.length > 1) closeTab(activeTabId); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') { e.preventDefault(); $('#addressBar').focus(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') { e.preventDefault(); refresh(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') { e.preventDefault(); toggleBookmark(activeTab()); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); downloadCurrentPage(); }
+    else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'n') { e.preventDefault(); togglePrivate(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key === 'Tab') {
+      e.preventDefault();
+      const i = tabs.findIndex((t) => t.id === activeTabId);
+      activateTab(tabs[(i + (e.shiftKey ? -1 : 1) + tabs.length) % tabs.length].id);
+    }
+    else if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); goBack(); }
+    else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); goForward(); }
+    else if (e.altKey && e.key.toLowerCase() === 'h') { e.preventDefault(); const t = activeTab(); t.history = []; t.index = -1; showHome(t); }
+    else if (e.key === 'Escape') { if (typing) document.activeElement.blur(); else { stopLoading(); closeHistory(); closePop(); closeMenu(); } }
+  });
+}
+
+/* ── Boot ── */
+function init() {
+  applySettings();
+  wireEvents();
+  renderBookmarks();
+  let restored = false;
+  if (settings.rememberTabs && settings.history) {
+    try {
+      const saved = JSON.parse(localStorage.getItem('proxio.tabs') || '[]');
+      if (Array.isArray(saved) && saved.length) {
+        saved.slice(0, 12).forEach(({ url, title }) => {
+          const tab = createTab();
+          if (url && title) tab.title = title;
+          if (url) navigate(tab, url);
+        });
+        restored = true;
+      }
+    } catch {}
+  }
+  if (!restored) createTab();
+}
+
+init();
