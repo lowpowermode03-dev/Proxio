@@ -168,6 +168,25 @@ describe('shim runtime', () => {
     assert.equal(decodeProxyUrl(state.fetchCalls[0][0].url), 'https://example.com/abs');
   });
 
+  it('rewrites URL objects in fetch()', async () => {
+    const { sandbox, state } = makeContext();
+    await sandbox.fetch(new sandbox.URL('/textures/atlas.png', 'https://example.com/'));
+    assert.equal(decodeProxyUrl(state.fetchCalls[0][0]), 'https://example.com/textures/atlas.png');
+  });
+
+  it('re-roots URLs built from the proxied page address', async () => {
+    const { sandbox, state } = makeContext();
+    // new URL('x.png', location.href) lands on the Proxio origin —
+    // it must be re-rooted on the target origin, not requested as-is.
+    await sandbox.fetch('http://proxio.test/textures/atlas.png');
+    assert.equal(decodeProxyUrl(state.fetchCalls[0][0]), 'https://example.com/textures/atlas.png');
+    // Proxio internal paths stay untouched.
+    await sandbox.fetch('/proxy?u=abc');
+    assert.equal(state.fetchCalls[1][0], '/proxy?u=abc');
+    await sandbox.fetch('http://proxio.test/api/health');
+    assert.equal(state.fetchCalls[2][0], 'http://proxio.test/api/health');
+  });
+
   it('rewrites XHR open()', () => {
     const { sandbox, state } = makeContext();
     new sandbox.XMLHttpRequest().open('GET', '/api');

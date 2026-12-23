@@ -20,8 +20,9 @@ still be displayed when they permit proxied access.
   dynamic links/forms and injected elements through the proxy — including
   programmatic `img.src` / `video.src` / `script.src` / `link.href`
   assignments (Three.js texture loaders and dynamic asset insertion).
-  JS bundles are served as-is and their runtime requests are intercepted
-  by the shim.
+  JS bundles are rewritten too: `import()` / `export ... from` specifiers
+  in webpack/Vite bundles are re-pointed through `/proxy`, so lazy chunks
+  load recursively instead of 404ing against the proxy URL.
   **Web Workers and SharedWorkers are proxied too**: the shim wraps worker
   construction with a blob bootstrap that reroutes worker `fetch` / XHR /
   `importScripts` through `/proxy`, so WebGL/WebGPU games doing chunk
@@ -94,6 +95,7 @@ Copy `.env.example` to `.env` (real environment variables take precedence):
 | `PROXIO_TIMEOUT_MS` | `15000` | Upstream timeout |
 | `PROXIO_MAX_REDIRECTS` | `10` | (Browser-followed proxied redirects) |
 | `PROXIO_MAX_REWRITE_BYTES` | `5242880` | Max buffered/rewritten response |
+| `PROXIO_MAX_JS_REWRITE_BYTES` | `20971520` | Max buffered/rewritten JS bundle (lazy-chunk import rewriting) |
 | `PROXIO_MAX_BODY_BYTES` | `10485760` | Max proxied request body |
 | `PROXIO_PROXY_RATE_LIMIT` | `5000` | Proxy requests / window / IP (`0` = unlimited, private use only) |
 | `PROXIO_PROXY_SESSION_RATE_LIMIT` | `5000` | Proxy requests / window / Proxio session (`0` disables) |
