@@ -81,6 +81,50 @@ const SHIM = `
     window.__proxioProxy = prox;
     window.__proxioProxyWs = proxWs;
 
+    // __proxioImport(base, ref): called by rewritten dynamic import()
+    // calls. Webpack chunk URLs are computed at runtime (p + u(id)),
+    // so the server cannot rewrite them as literals; the helper
+    // resolves the computed ref against the bundle's target base and
+    // returns a /proxy URL. Bare specifiers ('three') pass through so
+    // import maps still work.
+    // __proxioImport(base, ref): called by rewritten dynamic import()
+    // calls. Webpack chunk URLs are computed at runtime (p + u(id)),
+    // so the server cannot rewrite them as literals; the helper
+    // resolves the computed ref against the bundle's target base and
+    // returns a /proxy URL. Bare specifiers ('three') pass through so
+    // import maps still work. Two webpack shapes need care:
+    //  - bare filenames ('teh2lt.258....chunk.js') resolve against the
+    //    importing bundle's directory;
+    //  - absolute URLs on the Proxio origin (auto public path was
+    //    derived from the /proxy URL) are re-rooted: '/dir/file.js'
+    //    becomes an absolute path on the target origin, '/file.js'
+    //    becomes a file in the bundle's directory.
+    function proxioImport(base, ref) {
+      try {
+        if (typeof ref === 'string' && ref.indexOf('/proxy?u=') === 0) return ref;
+        var isPath = typeof ref === 'string' && /^(?:\\.{1,2}\\/|\\/\\/|https?:\\/\\/|\\/)/.test(ref);
+        if (!isPath && typeof ref === 'string' && /^[A-Za-z0-9_@.~-]+[^A-Za-z0-9_@.~-]/.test(ref)) {
+          // 'dir/file.js': a root-relative public path like 'static/js/'
+          // — resolve against the site root, not the bundle directory.
+          var root = new URL(base).origin + '/' + ref;
+          return '/proxy?u=' + b64url(root) + (accessToken() ? '&t=' + encodeURIComponent(accessToken()) : '');
+        }
+        if (!isPath && typeof ref === 'string' && /\\.(?:js|mjs|cjs|wasm)(?:[?#].*)?$/.test(ref)) isPath = true;
+        if (!isPath) return ref; // bare specifier: import maps handle it
+        var abs = new URL(ref, base);
+        if (abs.origin === location.origin) {
+          var parts = abs.pathname.split('/').filter(Boolean);
+          abs = parts.length > 1
+            ? new URL(abs.pathname + abs.search + abs.hash, new URL(base).origin)
+            : new URL(parts[0] + abs.search + abs.hash, base);
+        }
+        if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return String(ref);
+        var t = accessToken();
+        return '/proxy?u=' + b64url(abs.href) + (t ? '&t=' + encodeURIComponent(t) : '');
+      } catch (e) { dbg(e); return String(ref); }
+    }
+    window.__proxioImport = proxioImport;
+
     // location.ancestorOrigins reports the chain of embedding origins.
     // Through the proxy it would be empty (the page is top-level in the
     // browser, even though the site thinks it is framed), which breaks
@@ -225,6 +269,9 @@ const SHIM = `
         '}',
         'if(self.fetch){var __of=self.fetch.bind(self);self.fetch=function(i,init){try{if(typeof i==="string")i=__prox(i);else if(i&&i.url)i=new Request(__prox(i.url),i);}catch(e){}return __of(i,init);};}',
         'if(self.XMLHttpRequest&&self.XMLHttpRequest.prototype.open){var __oo=self.XMLHttpRequest.prototype.open;self.XMLHttpRequest.prototype.open=function(){try{if(arguments[1])arguments[1]=__prox(String(arguments[1]));}catch(e){}return __oo.apply(this,arguments);};}',
+        '// __proxioImport(base, ref): rewritten dynamic import() calls',
+        '// resolve computed chunk URLs against the bundle target base.',
+        'self.__proxioImport=function(base,ref){try{if(typeof ref==="string"&&ref.indexOf("/proxy?u=")===0)return ref;if(typeof ref==="string"&&/^[A-Za-z0-9_@.~-]+[^A-Za-z0-9_@.~-]/.test(ref)){var root=new URL(base).origin+"/"+ref;return self.location.origin+"/proxy?u="+__b64url(root);}var isPath=typeof ref==="string"&&/^(?:\\\\.{1,2}\\\\/|\\\\/\\\\/|https?:\\\\/\\\\/|\\\\/)/.test(ref);if(!isPath&&typeof ref==="string"&&/\\\\.(?:js|mjs|cjs|wasm)(?:[?#].*)?$/.test(ref))isPath=true;if(!isPath)return ref;var abs=new URL(ref,base);if(abs.origin===self.location.origin){var parts=abs.pathname.split("/").filter(Boolean);abs=parts.length>1?new URL(abs.pathname+abs.search+abs.hash,new URL(base).origin):new URL(parts[0]+abs.search+abs.hash,base);}if(abs.protocol!=="http:"&&abs.protocol!=="https:")return String(ref);return self.location.origin+"/proxy?u="+__b64url(abs.href);}catch(e){return String(ref);}};',
       ];
       if (isModule) {
         // Module workers have no importScripts; dynamic import() loads

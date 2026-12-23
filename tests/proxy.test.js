@@ -80,6 +80,11 @@ before(async () => {
     } else if (req.url === '/static/js/nested.js') {
       res.setHeader('Content-Type', 'text/javascript');
       res.end("export const ready = true;");
+    } else if (req.url === '/static/js/webpack.js') {
+      // Computed chunk URLs, exactly as bloxd.io builds them: p + u(id),
+      // one with a ?cache-bust= suffix.
+      res.setHeader('Content-Type', 'text/javascript');
+      res.end("import(FV.p+FV.u(258));import(FV.p+FV.u(106)+\"?cache-bust=\"+Date.now());");
     } else if (req.url === '/lib/boot.js') {
       res.setHeader('Content-Type', 'text/javascript');
       res.end("export function boot() { return 1; }");
@@ -209,10 +214,23 @@ describe('proxy engine', () => {
   it('rewrites JS import specifiers through the proxy', async () => {
     const target = `http://127.0.0.1:${upstreamPort}/client.js`;
     const { text } = await get('/proxy?u=' + proxyUrl(target).split('?u=')[1]);
-    const dyn = text.match(/import\('([^']+)'\)/)[1];
-    assert.equal(fromBase64Url(dyn.split('?u=')[1]), `http://127.0.0.1:${upstreamPort}/chunk.js`);
+    // Dynamic import() is wrapped: the argument is resolved at runtime
+    // by __proxioImport against the bundle's target base (webpack chunk
+    // URLs are computed, not literals), so the ref itself stays as-is.
+    assert.match(text, /import\(__proxioImport\("http:\/\/127\.0\.0\.1:\d+\/client\.js", '\.\/chunk\.js'\)\)/);
     const from = text.match(/from '([^']+)'/)[1];
     assert.equal(fromBase64Url(from.split('?u=')[1]), `http://127.0.0.1:${upstreamPort}/lib/boot.js`);
+  });
+
+  it('wraps computed webpack chunk URLs in __proxioImport', async () => {
+    // The exact bloxd.io failure: chunk URLs are built at runtime as
+    // p + u(id) with a ?cache-bust= suffix, never as string literals,
+    // so they must be wrapped and resolved against the bundle base.
+    const target = `http://127.0.0.1:${upstreamPort}/static/js/webpack.js`;
+    const { text } = await get('/proxy?u=' + proxyUrl(target).split('?u=')[1]);
+    assert.match(text, /import\(__proxioImport\("[^"]+", FV\.p\+FV\.u\(258\)\)\)/);
+    assert.match(text, /import\(__proxioImport\("[^"]+", FV\.p\+FV\.u\(106\)\+"[?].*cache-bust.*\+Date\.now\(\)\)\)/);
+    assert.ok(!/import\(FV\.p/.test(text), 'no bare computed import remains');
   });
 
   it('webpack chain: chunk imports are rewritten recursively through the proxy', async () => {
@@ -223,17 +241,22 @@ describe('proxy engine', () => {
     };
     const decode = (proxyRef) => fromBase64Url(proxyRef.split('?u=')[1]);
 
-    // Main bundle: dynamic + static imports point at /proxy?u=<target>.
+    // Main bundle: dynamic imports are wrapped in __proxioImport with
+    // the bundle's target base; static `from` imports are rewritten
+    // server-side to /proxy?u=<target>.
     const main = await fetchProxied(`${base}/static/js/main.js`);
-    const chunkRef = main.match(/import\('([^']+)'\)/)[1];
-    assert.equal(decode(chunkRef), `${base}/static/js/chunk.js`);
+    const wrap = main.match(/import\(__proxioImport\("([^"]+)", '([^']+)'\)\)/);
+    assert.equal(wrap[1], `${base}/static/js/main.js`);
+    assert.equal(wrap[2], './chunk.js');
     assert.equal(decode(main.match(/from '([^']+)'/)[1]), `${base}/lib/boot.js`);
 
-    // Fetching the chunk through the proxy rewrites ITS imports too.
-    const chunk = await fetchProxied(decode(chunkRef));
-    const nestedRef = chunk.match(/import\('([^']+)'\)/)[1];
-    assert.equal(decode(nestedRef), `${base}/static/js/nested.js`);
-    assert.equal(await fetchProxied(decode(nestedRef)), 'export const ready = true;');
+    // Resolve the wrapped ref against the baked base (what the shim's
+    // __proxioImport does at runtime) and fetch the chunk: its own
+    // imports are wrapped the same way.
+    const chunk = await fetchProxied(new URL(wrap[2], wrap[1]).href);
+    const nestedWrap = chunk.match(/import\(__proxioImport\("([^"]+)", '([^']+)'\)\)/);
+    assert.equal(nestedWrap[1], `${base}/static/js/chunk.js`);
+    assert.equal(await fetchProxied(new URL(nestedWrap[2], nestedWrap[1]).href), 'export const ready = true;');
   });
 
   it('re-gzips rewritten pages for clients that accept gzip', async () => {
@@ -395,8 +418,9 @@ describe('rewriter unit', () => {
       "import('./chunk-42.js');\nimport { x } from '../lib/util.js';\nexport * from '/static/js/api.js';\nimport 'three';\nconst s = \"import('./not-an-import.js')\"; // import('./also-not.js')\n",
       'https://bloxd.io/static/js/main.js',
     );
-    const dyn = out.match(/import\('([^']+)'\)/)[1];
-    assert.equal(fromBase64Url(dyn.split('?u=')[1]), 'https://bloxd.io/static/js/chunk-42.js');
+    // Dynamic import() is wrapped with the bundle's target base; the
+    // runtime shim resolves the ref against it.
+    assert.ok(out.includes(`import(__proxioImport("https://bloxd.io/static/js/main.js", './chunk-42.js'))`));
     const rel = out.match(/from\s*'([^']+)'/)[1];
     assert.equal(fromBase64Url(rel.split('?u=')[1]), 'https://bloxd.io/static/lib/util.js');
     const abs = out.match(/from\s*'([^']+)'/g);
@@ -407,6 +431,18 @@ describe('rewriter unit', () => {
     assert.ok(out.includes("// import('./also-not.js')"), 'comment untouched');
   });
 
+  it('rewriteJsImports wraps computed webpack chunk URLs', () => {
+    // The real bloxd.io pattern from the console: FV.p + FV.u(id),
+    // with a ?cache-bust= suffix on one chunk.
+    const out = rewriteJsImports(
+      'import(FV.p+FV.u(258));import(FV.p+FV.u(106)+"?cache-bust="+Date.now());',
+      'https://bloxd.io/static/js/teh2lt.main.de3f7299.js',
+    );
+    assert.ok(out.includes('import(__proxioImport("https://bloxd.io/static/js/teh2lt.main.de3f7299.js", FV.p+FV.u(258)))'));
+    assert.ok(out.includes('import(__proxioImport("https://bloxd.io/static/js/teh2lt.main.de3f7299.js", FV.p+FV.u(106)+"?cache-bust="+Date.now()))'));
+    assert.ok(!out.includes('import(FV.p'), 'computed import must be wrapped, not left bare');
+  });
+
   it('rewriteJsImports leaves regex literals alone', () => {
     // Valid regex literals only: an unescaped / inside the pattern
     // would terminate the literal in real JS too.
@@ -415,8 +451,7 @@ describe('rewriter unit', () => {
       'https://example.com/app/main.js',
     );
     assert.ok(out.includes("/import\\('([^']+)'\\)/g"), 'regex literal untouched');
-    const m = out.match(/import\('([^']+)'\)/);
-    assert.equal(fromBase64Url(m[1].split('?u=')[1]), 'https://example.com/app/real.js');
+    assert.ok(out.includes(`import(__proxioImport("https://example.com/app/main.js", './real.js'))`));
   });
 
   it('rewriteCssUrls resolves relative urls', () => {

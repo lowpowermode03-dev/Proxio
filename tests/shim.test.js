@@ -252,6 +252,40 @@ describe('shim runtime', () => {
     assert.match(src, /__PAGE__\s*=\s*"https:\/\/example\.com\/page"/);
   });
 
+  it('__proxioImport resolves computed webpack chunk URLs against the bundle base', () => {
+    // The bloxd.io failure: chunk URLs are computed at runtime
+    // (FV.p + FV.u(id)), so the server wraps import() calls and the
+    // shim resolves the computed ref. The harness page is
+    // http://proxio.test/proxy?u=abc with target https://example.com.
+    const { sandbox } = makeContext();
+    const base = 'https://bloxd.io/static/js/teh2lt.main.de3f7299.js';
+    const proxied = (ref) => decodeProxyUrl(sandbox.__proxioImport(base, ref));
+
+    // Bare filename -> bundle directory.
+    assert.equal(proxied('teh2lt.258.5c8f3b1a.chunk.js'), 'https://bloxd.io/static/js/teh2lt.258.5c8f3b1a.chunk.js');
+    // Root-relative public path 'static/js/' -> site root.
+    assert.equal(proxied('static/js/teh2lt.106.7ed68a9e.chunk.js'), 'https://bloxd.io/static/js/teh2lt.106.7ed68a9e.chunk.js');
+    // Absolute path on the Proxio origin (auto public path derived from
+    // the /proxy URL) -> target origin, same directory shape.
+    assert.equal(proxied('http://proxio.test/static/js/teh2lt.106.7ed68a9e.chunk.js'), 'https://bloxd.io/static/js/teh2lt.106.7ed68a9e.chunk.js');
+    // Cache-bust suffix preserved.
+    assert.equal(proxied('static/js/teh2lt.106.7ed68a9e.chunk.js?cache-bust=1735689600000'), 'https://bloxd.io/static/js/teh2lt.106.7ed68a9e.chunk.js?cache-bust=1735689600000');
+    // Relative and absolute refs resolve normally.
+    assert.equal(proxied('./nested.js'), 'https://bloxd.io/static/js/nested.js');
+    assert.equal(proxied('/static/js/api.js'), 'https://bloxd.io/static/js/api.js');
+    // Bare specifiers pass through for import maps.
+    assert.equal(sandbox.__proxioImport(base, 'three'), 'three');
+    // Already-proxied refs are left alone.
+    const once = sandbox.__proxioImport(base, './chunk.js');
+    assert.equal(sandbox.__proxioImport(base, once), once);
+  });
+
+  it('worker bootstrap defines __proxioImport for module workers', () => {
+    const { sandbox, state } = makeContext();
+    new sandbox.Worker('/worker.js', { type: 'module' });
+    assert.match(state.blobs[0].parts.join(''), /self\.__proxioImport=function/);
+  });
+
   it('module workers get a dynamic-import bootstrap', () => {
     const { sandbox, state } = makeContext();
     new sandbox.Worker('/mod.js', { type: 'module' });
