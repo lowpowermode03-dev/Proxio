@@ -50,7 +50,7 @@ const config = {
   // JS bundles (game webpack main chunks) are rewritten too, so their
   // dynamic import() specifiers resolve through the proxy. Higher cap
   // than HTML because bundles are large.
-  maxJsRewriteBytes: intEnv('PROXIO_MAX_JS_REWRITE_BYTES', 20 * 1024 * 1024),
+  maxJsRewriteBytes: intEnv('PROXIO_MAX_JS_REWRITE_BYTES', 1024 * 1024 * 1024),
   maxBodyBytes: intEnv('PROXIO_MAX_BODY_BYTES', 10 * 1024 * 1024),
   // Generous enough for games that burst hundreds of asset fetches on
   // load (WebGL texture packs, chunked JS). Still bounded so a single
