@@ -22,6 +22,20 @@ function boolEnv(name, fallback = false) {
   );
   return fallback;
 }
+/** Like intEnv, but 0 / 'unlimited' means "no limit" (returns 0). */
+function rateEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  if (/^(0|unlimited)$/i.test(raw.trim())) return 0;
+  const v = parseInt(raw, 10);
+  if (!Number.isFinite(v) || v < 0) {
+    console.warn(
+      `[Proxio] WARNING: ${name}=${JSON.stringify(raw)} is not a non-negative integer; using the default ${fallback}.`,
+    );
+    return fallback;
+  }
+  return v;
+}
 function strEnv(name, fallback = '') {
   const v = process.env[name];
   return v === undefined || v === '' ? fallback : v;
@@ -34,13 +48,15 @@ const config = {
   maxRedirects: intEnv('PROXIO_MAX_REDIRECTS', 10),
   maxRewriteBytes: intEnv('PROXIO_MAX_REWRITE_BYTES', 5 * 1024 * 1024),
   maxBodyBytes: intEnv('PROXIO_MAX_BODY_BYTES', 10 * 1024 * 1024),
-  // Generous enough for games that poll through /proxy; still bounded
-  // so a single IP cannot flood the upstream. Tune via env.
-  proxyRateLimit: intEnv('PROXIO_PROXY_RATE_LIMIT', 600),
+  // Generous enough for games that burst hundreds of asset fetches on
+  // load (WebGL texture packs, chunked JS). Still bounded so a single
+  // IP cannot flood the upstream. Set 0 (or 'unlimited') to disable —
+  // only safe on private / single-user deployments.
+  proxyRateLimit: rateEnv('PROXIO_PROXY_RATE_LIMIT', 5000),
   rateWindowMs: intEnv('PROXIO_RATE_WINDOW_MS', 60000),
   // Second, per-session limit so many users behind one NAT IP are not
   // starved by a single abusive session (and vice versa). 0 disables it.
-  proxySessionRateLimit: intEnv('PROXIO_PROXY_SESSION_RATE_LIMIT', 600),
+  proxySessionRateLimit: rateEnv('PROXIO_PROXY_SESSION_RATE_LIMIT', 5000),
   accessToken: strEnv('PROXIO_ACCESS_TOKEN'),
   // Force `Accept-Language: en-US,en;q=0.9` upstream so sites (Google
   // in particular) don't localize by the browser's language. The UI

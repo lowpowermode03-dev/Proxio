@@ -58,6 +58,26 @@ function makeContext() {
   function FakeMutationObserver() {
     this.observe = () => {};
   }
+  // Element classes with IDL-style src/srcset/href accessors on their
+  // prototypes, so the shim's descriptor wrapping can be exercised.
+  class FakeImageEl {
+    get src() { return this._src; }
+    set src(v) { this._src = v; }
+    get srcset() { return this._srcset; }
+    set srcset(v) { this._srcset = v; }
+  }
+  class FakeMediaEl {
+    get src() { return this._src; }
+    set src(v) { this._src = v; }
+  }
+  class FakeScriptEl {
+    get src() { return this._src; }
+    set src(v) { this._src = v; }
+  }
+  class FakeLinkEl {
+    get href() { return this._href; }
+    set href(v) { this._href = v; }
+  }
 
   const sandbox = {
     console: { warn: (...args) => state.warnings.push(args) },
@@ -72,6 +92,11 @@ function makeContext() {
     Blob: FakeBlob,
     MutationObserver: FakeMutationObserver,
     XMLHttpRequest: FakeXHR,
+    HTMLImageElement: FakeImageEl,
+    HTMLMediaElement: FakeMediaEl,
+    HTMLScriptElement: FakeScriptEl,
+    HTMLLinkElement: FakeLinkEl,
+    HTMLSourceElement: FakeMediaEl,
     WebSocket: FakeWebSocket,
     Worker: FakeWorker,
     SharedWorker: FakeSharedWorker,
@@ -228,6 +253,47 @@ describe('shim runtime', () => {
     sandbox.__proxioDebug = true;
     new sandbox.WebSocket('http://exa mple');
     assert.ok(state.warnings.length > 0, 'debug flag surfaces swallowed errors');
+  });
+
+  it('proxies programmatic .src assignments (textures, scripts, media)', () => {
+    const { sandbox } = makeContext();
+    // Three.js TextureLoader pattern: new Image(), then set .src.
+    const img = new sandbox.HTMLImageElement();
+    img.src = '/textures/grass.png';
+    assert.equal(decodeProxyUrl(img.src), 'https://example.com/textures/grass.png');
+
+    const video = new sandbox.HTMLMediaElement();
+    video.src = 'https://cdn.example/movie.mp4';
+    assert.equal(decodeProxyUrl(video.src), 'https://cdn.example/movie.mp4');
+
+    const script = new sandbox.HTMLScriptElement();
+    script.src = './chunk-42.js';
+    assert.equal(decodeProxyUrl(script.src), 'https://example.com/chunk-42.js');
+
+    const link = new sandbox.HTMLLinkElement();
+    link.href = '/late.css';
+    assert.equal(decodeProxyUrl(link.href), 'https://example.com/late.css');
+
+    // Already-proxied values are not re-wrapped.
+    const again = new sandbox.HTMLImageElement();
+    again.src = img.src;
+    assert.equal(again.src, img.src);
+
+    // data: URLs pass through untouched.
+    const dataImg = new sandbox.HTMLImageElement();
+    dataImg.src = 'data:image/png;base64,AAA';
+    assert.equal(dataImg.src, 'data:image/png;base64,AAA');
+  });
+
+  it('proxies srcset entries', () => {
+    const { sandbox } = makeContext();
+    const img = new sandbox.HTMLImageElement();
+    img.srcset = '/small.png 1x, https://cdn.example/big.png 2x';
+    const [a, b] = img.srcset.split(', ');
+    assert.equal(decodeProxyUrl(a.split(' ')[0]), 'https://example.com/small.png');
+    assert.equal(decodeProxyUrl(b.split(' ')[0]), 'https://cdn.example/big.png');
+    assert.match(a, / 1x$/);
+    assert.match(b, / 2x$/);
   });
 
   it('leaves data: and fragment URLs alone', async () => {

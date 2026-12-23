@@ -174,6 +174,17 @@ describe('Redis-backed rate limiting', () => {
     } finally { redis.destroy(); }
   });
 
+  it('limit 0 means unlimited (no 429s)', async () => {
+    const limiter = createRateLimiter({ limit: 0, windowMs: 60000, sessionLimit: 0 });
+    for (let i = 0; i < 20; i++) {
+      const res = fakeRes();
+      let nexted = false;
+      await limiter(fakeReq('10.0.0.20'), res, () => { nexted = true; });
+      assert.equal(nexted, true, `request ${i} should pass with unlimited limits`);
+      assert.equal(res.statusCode, null);
+    }
+  });
+
   it('falls back to in-memory counters when Redis is unreachable', async () => {
     const redis = new RedisClient('redis://127.0.0.1:1'); // nothing listening
     try {

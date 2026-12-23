@@ -53,11 +53,15 @@ function createRateLimiter({ limit, windowMs, sessionLimit = 0, redis = null }) 
   }
 
   return async function rateLimit(req, res, next) {
+    // 0 means unlimited for that key (see config.rateEnv).
+    if (limit <= 0 && sessionLimit <= 0) return next();
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
     try {
       if (redis) {
-        const ipResult = await redisCheck(`proxio:rl:ip:${ip}`, limit);
-        if (!ipResult.allowed) return tooMany(res, ipResult.retryAfterMs);
+        if (limit > 0) {
+          const ipResult = await redisCheck(`proxio:rl:ip:${ip}`, limit);
+          if (!ipResult.allowed) return tooMany(res, ipResult.retryAfterMs);
+        }
         const sid = sessionIdFrom(req);
         if (sid && sessionLimit > 0) {
           const sessResult = await redisCheck(`proxio:rl:sess:${sid}`, sessionLimit);
@@ -68,8 +72,10 @@ function createRateLimiter({ limit, windowMs, sessionLimit = 0, redis = null }) 
     } catch {
       // Redis down: fall through to the in-memory counters below.
     }
-    const ipResult = memoryCheck(ipHits, ip, limit);
-    if (!ipResult.allowed) return tooMany(res, ipResult.retryAfterMs);
+    if (limit > 0) {
+      const ipResult = memoryCheck(ipHits, ip, limit);
+      if (!ipResult.allowed) return tooMany(res, ipResult.retryAfterMs);
+    }
     const sid = sessionIdFrom(req);
     if (sid && sessionLimit > 0) {
       const sessResult = memoryCheck(sessionHits, sid, sessionLimit);
