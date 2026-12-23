@@ -397,7 +397,7 @@ function homeHtml() {
     <div class="tiles" data-tiles>
       ${visibleShortcuts().map(([name, url], i) => `
         <div class="tile" data-url="${escapeHtml(url)}" tabindex="0" role="link" draggable="true" title="${escapeHtml(name)}" style="animation-delay:${i * 35}ms">
-          <div class="ico">${escapeHtml(name[0]?.toUpperCase() || '·')}<img src="${faviconFor(url)}" alt="" onerror="this.remove()"></div>
+          <div class="ico"><span class="letter">${escapeHtml(name[0]?.toUpperCase() || '·')}</span><img src="${faviconFor(url)}" alt="" onload="this.naturalWidth>0 && this.parentNode.classList.add('has-img')" onerror="this.remove()"></div>
           <div class="name">${escapeHtml(name)}</div>
           <div class="actions">
             <button data-edit-tile aria-label="Edit shortcut">${icon('pencil')}</button>
