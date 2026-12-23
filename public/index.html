@@ -6,7 +6,7 @@
   <meta name="description" content="Proxio — a proxy-backed browser. Pages load through the Proxio server.">
   <title>Proxio</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css?v=4">
+  <link rel="stylesheet" href="/styles.css?v=7">
 </head>
 <body>
   <!-- Splash: shown on every load, fades out automatically. -->
@@ -41,6 +41,7 @@
       <symbol id="i-pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></symbol>
       <symbol id="i-chev" viewBox="0 0 24 24" fill="currentColor"><path d="M7 10l5 5 5-5z"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m6 11 6 6 6-6"/><path d="M4 21h16"/></symbol>
+      <symbol id="i-game" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8h12a4 4 0 0 1 4 4v3a4 4 0 0 1-6.7 2.8L13.5 15h-3L8.7 17.8A4 4 0 0 1 2 15v-3a4 4 0 0 1 4-4Z"/><path d="M7.5 10.5v4M5.5 12.5h4"/><circle cx="16" cy="11" r=".7" fill="currentColor" stroke="none"/><circle cx="18" cy="13.5" r=".7" fill="currentColor" stroke="none"/></symbol>
     </defs>
   </svg>
 
@@ -75,12 +76,14 @@
         <button id="btnStar" class="icon-btn" title="Bookmark this page (Ctrl+D)" aria-label="Bookmark this page"><svg class="ic"><use href="#i-star"/></svg></button>
         <button id="btnHistory" class="icon-btn" title="History" aria-label="History"><svg class="ic"><use href="#i-clock"/></svg></button>
         <button id="btnPrivate" class="icon-btn" title="Private browsing (Ctrl+Shift+N)" aria-label="Private browsing"><svg class="ic"><use href="#i-eye-off"/></svg></button>
+        <button id="btnGame" class="icon-btn" title="Game mode — relay all keys to the website (Ctrl+Shift+G)" aria-label="Game mode" aria-pressed="false"><svg class="ic"><use href="#i-game"/></svg></button>
         <button id="btnMenu" class="icon-btn" title="Menu" aria-haspopup="menu" aria-expanded="false" aria-label="Menu"><svg class="ic"><use href="#i-dots"/></svg></button>
       </div>
 
       <div id="menu" role="menu" hidden>
         <button data-menu="new-tab" role="menuitem"><svg class="ic"><use href="#i-plus"/></svg><span>New tab</span><kbd>Ctrl+T</kbd></button>
         <button data-menu="private-tab" role="menuitem"><svg class="ic"><use href="#i-eye-off"/></svg><span>New private tab</span><kbd>Ctrl+Shift+N</kbd></button>
+        <button data-menu="game-mode" role="menuitem"><svg class="ic"><use href="#i-game"/></svg><span>Game mode</span><kbd>Ctrl+Shift+G</kbd></button>
         <button data-menu="bookmark" role="menuitem"><svg class="ic"><use href="#i-bookmark"/></svg><span>Bookmark this page</span><kbd>Ctrl+D</kbd></button>
         <button data-menu="download" role="menuitem"><svg class="ic"><use href="#i-download"/></svg><span>Download page as .zip</span><kbd>Ctrl+S</kbd></button>
         <hr>
@@ -127,6 +130,7 @@
     </div>
     <p class="msg" id="bgMsg" role="status"></p>
     <h3>Search</h3>
+    <label class="check-row"><input type="checkbox" id="setForceEnglish" checked> Force English (fix French Google)</label>
     <select id="setEngine" aria-label="Default search engine">
       <option value="google">Google</option>
       <option value="duckduckgo">DuckDuckGo</option>
@@ -173,6 +177,6 @@
   </dialog>
 
   <div id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=4"></script>
+  <script src="/app.js?v=7"></script>
 </body>
 </html>

@@ -173,10 +173,12 @@ button:focus-visible,input:focus-visible,select:focus-visible,.tile:focus-visibl
 .tile.dragging{opacity:.45;cursor:grabbing}
 .tile.drag-over{border-color:var(--ink);background:var(--hover2)}
 .tile .ico{
-  width:34px;height:34px;margin:0 auto 6px;border-radius:10px;display:grid;place-items:center;
+  position:relative;width:34px;height:34px;margin:0 auto 6px;border-radius:10px;display:grid;place-items:center;
   font-weight:600;font-size:16px;background:rgba(255,255,255,.92);color:#141414;overflow:hidden;
 }
-.tile .ico img{width:20px;height:20px;object-fit:contain;border-radius:4px}
+.tile .ico .letter{display:grid;place-items:center}
+.tile .ico.has-img .letter{display:none}
+.tile .ico img{position:absolute;inset:0;margin:auto;width:20px;height:20px;object-fit:contain;border-radius:4px}
 .tile .name{font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tile .actions{position:absolute;top:4px;right:4px;display:none;gap:2px}
 .tile:hover .actions,.tile:focus-within .actions{display:flex}
