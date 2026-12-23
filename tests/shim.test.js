@@ -60,21 +60,25 @@ function makeContext() {
   }
   // Element classes with IDL-style src/srcset/href accessors on their
   // prototypes, so the shim's descriptor wrapping can be exercised.
-  class FakeImageEl {
+  class FakeElement {
+    setAttribute(name, value) { (this._attrs ||= {})[name] = value; }
+    getAttribute(name) { return (this._attrs || {})[name]; }
+  }
+  class FakeImageEl extends FakeElement {
     get src() { return this._src; }
     set src(v) { this._src = v; }
     get srcset() { return this._srcset; }
     set srcset(v) { this._srcset = v; }
   }
-  class FakeMediaEl {
+  class FakeMediaEl extends FakeElement {
     get src() { return this._src; }
     set src(v) { this._src = v; }
   }
-  class FakeScriptEl {
+  class FakeScriptEl extends FakeElement {
     get src() { return this._src; }
     set src(v) { this._src = v; }
   }
-  class FakeLinkEl {
+  class FakeLinkEl extends FakeElement {
     get href() { return this._href; }
     set href(v) { this._href = v; }
   }
@@ -84,6 +88,7 @@ function makeContext() {
     setTimeout,
     clearTimeout,
     Location: class Location {},
+    Element: FakeElement,
     URL: class extends URL {
       static createObjectURL(blob) {
         return `blob:mock-${state.blobs.length}`;
@@ -284,6 +289,21 @@ describe('shim runtime', () => {
     const { sandbox, state } = makeContext();
     new sandbox.Worker('/worker.js', { type: 'module' });
     assert.match(state.blobs[0].parts.join(''), /self\.__proxioImport=function/);
+  });
+
+  it('proxies setAttribute src/href for dynamically created elements', () => {
+    // Webpack's script-tag chunk loader (and many game engines) use
+    // setAttribute, bypassing the IDL setters — the load starts
+    // immediately, so the MutationObserver is too late.
+    const { sandbox } = makeContext();
+    const script = new sandbox.HTMLScriptElement();
+    script.setAttribute('src', '/static/js/teh2lt.258.12a8a467.chunk.js');
+    assert.equal(decodeProxyUrl(script.getAttribute('src')), 'https://example.com/static/js/teh2lt.258.12a8a467.chunk.js');
+    const img = new sandbox.HTMLImageElement();
+    img.setAttribute('src', 'textures/x.png');
+    assert.equal(decodeProxyUrl(img.getAttribute('src')), 'https://example.com/textures/x.png');
+    script.setAttribute('type', 'module');
+    assert.equal(script.getAttribute('type'), 'module');
   });
 
   it('module workers get a dynamic-import bootstrap', () => {
