@@ -11,7 +11,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const zlib = require('node:zlib');
 const { createApp } = require('../server');
-const { proxyUrl, fromBase64Url, rewriteHtml, rewriteCssUrls } = require('../src/rewriter');
+const { proxyUrl, fromBase64Url, rewriteHtml, rewriteCssUrls, rewriteBody } = require('../src/rewriter');
 const { isBlockedIP } = require('../src/ssrf');
 
 let upstream, proxio, upstreamPort, base;
@@ -194,6 +194,23 @@ describe('rewriter unit', () => {
     const out = rewriteHtml('<a href="#top">x</a><img src="data:image/png;base64,AAA">', 'https://example.com/');
     assert.match(out, /href="#top"/);
     assert.match(out, /data:image\/png/);
+  });
+
+  it('rewrites a script src but leaves inline script code untouched', () => {
+    const out = rewriteHtml(
+      `<script src="/app.js"></script><script>var tpl = '<a href="https://example.com/inner">x</a>';</script><a href="https://example.com/real">y</a>`,
+      'https://example.com/',
+    );
+    assert.match(out, /<script src="\/proxy\?u=/);
+    assert.ok(out.includes(`var tpl = '<a href="https://example.com/inner">x</a>'`), 'script body must pass through verbatim');
+    assert.ok(!out.includes('href="https://example.com/real"'), 'real link must be proxied');
+    assert.match(out, /href="\/proxy\?u=/);
+  });
+
+  it('does not inject the shim into SVG documents', () => {
+    const out = rewriteBody('svg', '<svg xmlns="http://www.w3.org/2000/svg"><a href="https://example.com/pic"><text>hi</text></a></svg>', 'https://example.com/');
+    assert.ok(!out.includes('__PROXIO_ORIGIN__'), 'no shim markers in SVG');
+    assert.match(out, /href="\/proxy\?u=/);
   });
   it('rewriteCssUrls resolves relative urls', () => {
     const out = rewriteCssUrls('.a{background:url(img.png)}', 'https://example.com/css/main.css');

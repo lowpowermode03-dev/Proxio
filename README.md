@@ -149,13 +149,14 @@ for HTTP browsing, but serverless platforms time out long requests, do not
 support WebSocket upgrades, and reset the in-memory cookie jar — prefer a
 Node host for the full experience.
 
-**Wasmer Edge:** `app.yaml` + `npm run deploy:wasmer` (see
-`docs/WASMER.md`). No owner/username to enter — the CLI uses your
-`wasmer login` account. Wasmer Edge runs Node 24 (beta, QuickJS), so
-HTTP browsing, rewriting, and downloads work, but the in-memory
-cookie jar is per-instance and WebSocket behavior must be verified
-after deploy — treat it as a supported-but-beta target, not a
-replacement for a long-lived Node host.
+**Wasmer Edge:** deploy from the website only — sign in at
+wasmer.io, Import from GitHub, pick this repo + `main` (see
+`docs/WASMER.md`). No CLI, no login command, no owner entry.
+Wasmer Edge runs Node 24 (beta, QuickJS), so HTTP browsing,
+rewriting, and downloads work, but the in-memory cookie jar is
+per-instance and WebSocket behavior must be verified after deploy —
+treat it as a supported-but-beta target, not a replacement for a
+long-lived Node host.
 
 ## Limitations
 

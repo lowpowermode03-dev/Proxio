@@ -93,24 +93,36 @@ const SHIM = `
       };
     }
 
-    // Clicks / submits on dynamically injected content (capture phase).
+    // Clicks / submits: bubble phase on purpose. The page's own handlers
+    // run first; if one already preventDefault()ed (SPA routers, React
+    // onSubmit, JS-validated forms), leave it alone. Only intercept
+    // unhandled navigations so app behaviour is not hijacked.
     document.addEventListener('click', function (e) {
       try {
+        if (e.defaultPrevented) return;
         var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-        if (a && a.getAttribute('href') && isExternal(a.getAttribute('href'))) {
-          e.preventDefault();
-          location.href = prox(a.getAttribute('href'));
-        }
+        if (!a) return;
+        var href = a.getAttribute('href');
+        if (!href || href.charAt(0) === '#' || /^(data|blob|javascript|mailto|tel|sms|about):/i.test(href)) return;
+        if (href.indexOf('/proxy?') === 0) return; // already proxied (rewritten)
+        if (a.hasAttribute('download')) return; // browser downloads via the rewritten href
+        var url = prox(href);
+        if (url === href || url.indexOf('/proxy?') !== 0) return; // prox() left it alone
+        e.preventDefault();
+        if ((a.getAttribute('target') || '').toLowerCase() === '_blank') window.open(url);
+        else location.href = url;
       } catch (err) {}
-    }, true);
+    });
     document.addEventListener('submit', function (e) {
       try {
+        if (e.defaultPrevented) return;
         var f = e.target;
         if (!f || !f.getAttribute || f.getAttribute('data-proxio-submitted')) return;
         var action = f.getAttribute('action') || PAGE;
         if (/^(data|blob|javascript|mailto|tel|sms|about):/i.test(action)) return;
-        e.preventDefault();
         var method = (f.getAttribute('method') || 'get').toLowerCase();
+        if (method === 'dialog') return; // dialog forms are not navigations
+        e.preventDefault();
         if (method === 'post') {
           // Preserve a real POST (method, enctype, file inputs) through
           // the proxy instead of downgrading to a GET navigation — login
@@ -133,7 +145,7 @@ const SHIM = `
           location.href = url + (url.indexOf('?') === -1 ? '?' : '&') + qs.toString();
         }
       } catch (err) {}
-    }, true);
+    });
 
     // sendBeacon (analytics / unload pings) and EventSource (SSE).
     if (navigator.sendBeacon) {
