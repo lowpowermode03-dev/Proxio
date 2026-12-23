@@ -454,6 +454,38 @@ describe('rewriter unit', () => {
     assert.ok(out.includes(`import(__proxioImport("https://example.com/app/main.js", './real.js'))`));
   });
 
+  it('rewriteJsImports wraps the real bloxd.io webpack loader after division and regexes', () => {
+    // Regression: the real 4.4 MB main bundle (teh2lt.main.de3f7299.js)
+    // was passed through byte-identical because `iV=1/0` (division)
+    // was mis-scanned as a regex literal — prevSig was stale while the
+    // digit was still accumulating — swallowing ~680 chars of code,
+    // desyncing string scanning, and hiding the bundle's only
+    // dynamic import() from the rewriter. This fixture pairs the
+    // division with the actual loader snippet from that bundle.
+    const out = rewriteJsImports(
+      'let{timeoutMs:FV=KV,maxAgeMs:iV=1/0}=GV;FV.f.j=(kV,iV)=>{var lV=FV.o(VV,kV)?VV[kV]:void 0;if(0!==lV)if(lV)iV.push(lV[1]);else if(/^70[678]$/.test(kV))VV[kV]=0;else{var fV=import("../../" + FV.u(kV)).then(GV,(GV=>{throw 0!==VV[kV]&&(VV[kV]=void 0),GV}));fV=Promise.race([fV,new Promise((GV=>lV=VV[kV]=[GV]))]);iV.push(lV[1]=fV)}}',
+      'https://bloxd.io/static/js/teh2lt.main.de3f7299.js',
+    );
+    assert.ok(
+      out.includes('import(__proxioImport("https://bloxd.io/static/js/teh2lt.main.de3f7299.js", "../../" + FV.u(kV)))'),
+      'webpack loader import must be wrapped in __proxioImport',
+    );
+    assert.ok(!out.includes('import("../../"'), 'no bare import( left');
+    // Division and the regex literal survive verbatim.
+    assert.ok(out.includes('iV=1/0'), 'division preserved');
+    assert.ok(out.includes('/^70[678]$/'), 'regex literal preserved');
+  });
+
+  it('rewriteJsImports wraps imports after nested template literals', () => {
+    // A naive ${} depth counter swallows the rest of the file as one
+    // "template" when a nested template contains its own ${...}.
+    const out = rewriteJsImports(
+      'const s = `a${`b${x}c`}d`; import("./chunk.js");',
+      'https://example.com/app/main.js',
+    );
+    assert.ok(out.includes('import(__proxioImport("https://example.com/app/main.js", "./chunk.js"))'));
+  });
+
   it('rewriteCssUrls resolves relative urls', () => {
     const out = rewriteCssUrls('.a{background:url(img.png)}', 'https://example.com/css/main.css');
     const m = out.match(/url\(([^)]+)\)/);
