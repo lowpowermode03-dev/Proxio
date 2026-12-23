@@ -310,6 +310,17 @@ const SHIM = `
     function wrapWorker(Orig) {
       return function (scriptUrl, opts) {
         try {
+          // Webpack 5 passes a URL object, not a string, to
+          // new Worker(new URL('./chunk.js', import.meta.url), ...) —
+          // and import.meta.url inside a proxied bundle resolves
+          // against /proxy?u=..., so the URL lands on the Proxio
+          // origin root and the native constructor loads the SPA
+          // fallback (text/html) as the worker entry. Stringify URL
+          // objects so they go through prox() like plain strings.
+          if (scriptUrl && typeof scriptUrl !== 'string') {
+            if (typeof URL !== 'undefined' && scriptUrl instanceof URL) scriptUrl = scriptUrl.href;
+            else return new Orig(scriptUrl, opts);
+          }
           if (typeof scriptUrl !== 'string' || !scriptUrl || /^(blob|data):/i.test(scriptUrl)) {
             return new Orig(scriptUrl, opts);
           }

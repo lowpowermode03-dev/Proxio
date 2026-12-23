@@ -322,6 +322,23 @@ describe('shim runtime', () => {
     assert.equal(state.blobs.length, 0);
   });
 
+  it('wraps Worker given a URL object (webpack new URL(..., import.meta.url))', () => {
+    const { sandbox, state } = makeContext();
+    // Webpack passes a URL object, resolved against import.meta.url —
+    // which inside a proxied bundle is /proxy?u=..., so the URL lands
+    // on the Proxio origin root. It must be re-rooted and proxied,
+    // not passed to the native constructor (which would load the
+    // SPA fallback text/html as the worker entry).
+    new sandbox.Worker(
+      new sandbox.URL('./static/js/worldgenWorker.chunk.js', 'http://proxio.test/proxy?u=abc'),
+      { type: 'module' },
+    );
+    assert.match(state.workerCalls[0][0], /^blob:/, 'URL-object workers must be proxied');
+    assert.equal(state.workerCalls[0][1].type, 'module');
+    const src = state.blobs[0].parts.join('');
+    assert.match(src, /import\("http:\/\/proxio\.test\/proxy\?u=/, 'bootstrap imports the re-rooted proxied script');
+  });
+
   it('wraps SharedWorker the same way', () => {
     const { sandbox, state } = makeContext();
     new sandbox.SharedWorker('/shared.js', { name: 'shared' });
