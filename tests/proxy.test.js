@@ -172,3 +172,14 @@ describe('ssrf guards', () => {
     }
   });
 });
+
+describe('server export (Vercel Express preset)', () => {
+  it('exports an Express app instance by default', () => {
+    const server = require('../server');
+    // Vercel's Express preset imports server.js and expects an app, not
+    // just named helpers — exporting an object caused FUNCTION_INVOCATION_FAILED.
+    assert.equal(typeof server, 'function');
+    assert.equal(typeof server.createApp, 'function');
+    assert.equal(typeof server.start, 'function');
+  });
+});

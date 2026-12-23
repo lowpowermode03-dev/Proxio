@@ -45,6 +45,15 @@ function createApp() {
   });
   app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
+  // Last-resort error handler: never let a stray throw (e.g. a missing
+  // static file in a serverless bundle) crash the function invocation.
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, req, res, next) => {
+    console.error('[Proxio] unhandled error:', err);
+    if (res.headersSent) return;
+    res.status(500).type('text/plain').send('Internal Proxio error. Please try again.');
+  });
+
   return app;
 }
 
@@ -60,4 +69,12 @@ function start() {
 
 if (require.main === module) start();
 
-module.exports = { createApp, start };
+// Export the app instance itself as the default export. Vercel's Express
+// preset builds a serverless entry from server.js and expects
+// `module.exports` to be an Express app; exporting only { createApp }
+// made every invocation fail with FUNCTION_INVOCATION_FAILED.
+// Named exports are kept for tests / api/index.js.
+const app = createApp();
+module.exports = app;
+module.exports.createApp = createApp;
+module.exports.start = start;
