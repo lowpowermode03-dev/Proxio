@@ -426,7 +426,20 @@ function rewriteJsImports(js, baseUrl, makeProxyUrl = proxyUrl) {
   let word = '';
   let lastWord = ''; // last completed identifier, survives whitespace
   let prevSig = ''; // last significant token: punctuation, keyword, 'ident', 'str', or 'regex'
-  let pendingDynamicImport = false; // saw `import (` — next string is a specifier
+  let lastNonSpace = ''; // last non-whitespace char before the current word
+  let wordPrev = ''; // char preceding the current word (member-access check)
+  // Dynamic import() handling: webpack chunk URLs are computed at
+  // runtime (e.g. `import(p + u(258))`), so literal rewriting alone
+  // cannot catch them — the browser then resolves them against the
+  // /proxy URL and gets the SPA fallback HTML instead of JS. Every
+  // import(...) argument is therefore wrapped in
+  // __proxioImport("<this bundle's target URL>", <expr>), which the
+  // shim resolves against the baked-in base and proxies. Static
+  // `from` / bare `import 'x'` literals are still rewritten directly.
+  let importArg = null; // non-null while capturing an import(...) argument
+  let importDepth = 0;
+  let argPrev = '('; // last significant token inside an import(...) argument
+  const emit = (text) => { if (importArg !== null) importArg += text; else out += text; };
   const flushWord = () => {
     if (word) {
       lastWord = word;
@@ -442,14 +455,14 @@ function rewriteJsImports(js, baseUrl, makeProxyUrl = proxyUrl) {
     if (c === '/' && next === '/') {
       let j = source.indexOf('\n', i);
       if (j === -1) j = source.length;
-      out += source.slice(i, j);
+      emit(source.slice(i, j));
       i = j;
       continue;
     }
     if (c === '/' && next === '*') {
       const end = source.indexOf('*/', i + 2);
       const j = end === -1 ? source.length : end + 2;
-      out += source.slice(i, j);
+      emit(source.slice(i, j));
       i = j;
       continue;
     }
@@ -461,18 +474,19 @@ function rewriteJsImports(js, baseUrl, makeProxyUrl = proxyUrl) {
         else j += 1;
       }
       const literal = source.slice(i, j);
-      // Rewrite only strings in import position: import('./x'),
-      // ... from './x', or import './x'. Everything else passes through.
-      const isSpecifier = pendingDynamicImport || prevSig === 'from' || prevSig === 'import';
+      // Strings in `from` / bare-import position are static specifiers:
+      // rewrite them directly. (Dynamic import() arguments are captured
+      // whole by the importArg mechanism below.)
+      const isSpecifier = importArg === null && (prevSig === 'from' || prevSig === 'import');
       if (isSpecifier && literal.length >= 2) {
-        out += c + swap(literal.slice(1, -1)) + c;
+        emit(c + swap(literal.slice(1, -1)) + c);
       } else {
-        out += literal;
+        emit(literal);
       }
-      pendingDynamicImport = false;
       i = j;
       flushWord();
       prevSig = 'str';
+      argPrev = 'str';
       continue;
     }
     if (c === '`') {
@@ -486,14 +500,14 @@ function rewriteJsImports(js, baseUrl, makeProxyUrl = proxyUrl) {
         else if (source[j] === '}' && depth > 0) { depth -= 1; j += 1; }
         else j += 1;
       }
-      out += source.slice(i, j);
+      emit(source.slice(i, j));
       i = j;
-      pendingDynamicImport = false;
       flushWord();
       prevSig = 'str';
+      argPrev = 'str';
       continue;
     }
-    if (c === '/' && /^(?:$|\(|,|=|:|\[|!|&|\||\?|{|}|;|return|typeof|case|in|of|new|delete|void|yield|await|do|else|instanceof)$/.test(prevSig)) {
+    if (c === '/' && /^(?:$|\(|,|=|:|\[|!|&|\||\?|{|}|;|return|typeof|case|in|of|new|delete|void|yield|await|do|else|instanceof)$/.test(importArg !== null ? argPrev : prevSig)) {
       // Regex literal: pass through until the closing slash (outside []).
       let j = i + 1;
       let inClass = false;
@@ -507,26 +521,75 @@ function rewriteJsImports(js, baseUrl, makeProxyUrl = proxyUrl) {
           break;
         } else j += 1;
       }
-      out += source.slice(i, j);
+      emit(source.slice(i, j));
       i = j;
-      pendingDynamicImport = false;
       flushWord();
       prevSig = 'regex';
+      argPrev = 'regex';
       continue;
     }
-    out += c;
+    if (importArg !== null) {
+      // Capturing an import(...) argument: track paren depth only on
+      // bare chars (strings/templates/comments/regexes were consumed
+      // whole above, so their parens cannot close the call early).
+      // argPrev tracks the last significant token so `/` inside the
+      // argument is still recognised as a regex vs. division.
+      if (c === '(') {
+        importDepth += 1;
+        importArg += c;
+        argPrev = '(';
+      } else if (c === ')') {
+        importDepth -= 1;
+        if (importDepth === 0) {
+          out += importArg + '))';
+          importArg = null;
+        } else {
+          importArg += c;
+        }
+        argPrev = ')';
+      } else if (/[A-Za-z0-9_$]/.test(c)) {
+        importArg += c;
+        argPrev = 'ident';
+      } else if (!/\s/.test(c)) {
+        importArg += c;
+        argPrev = c;
+      } else {
+        importArg += c;
+      }
+      i += 1;
+      continue;
+    }
     if (/[A-Za-z0-9_$]/.test(c)) {
+      if (!word) wordPrev = lastNonSpace;
       word += c;
+      out += c;
     } else {
       flushWord();
       if (!/\s/.test(c)) {
-        if (c === '(' && lastWord === 'import') pendingDynamicImport = true;
-        else pendingDynamicImport = false;
+        if (c === '(' && lastWord === 'import' && wordPrev !== '.') {
+          // Begin capturing: emit the wrapper prefix now (the `import`
+          // word itself was already emitted), the argument (and its
+          // closing paren) when the call closes.
+          out += '(__proxioImport(' + JSON.stringify(baseUrl) + ', ';
+          importArg = '';
+          importDepth = 1;
+          lastWord = '';
+          prevSig = '(';
+          i += 1;
+          continue;
+        }
         if (c !== '(') lastWord = '';
+        lastNonSpace = c;
         prevSig = c;
       }
+      out += c;
     }
     i += 1;
+  }
+  if (importArg !== null) {
+    // Unterminated import( (malformed input): flush what we captured
+    // verbatim rather than dropping code.
+    out += importArg;
   }
   return out;
 }

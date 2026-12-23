@@ -20,9 +20,13 @@ still be displayed when they permit proxied access.
   dynamic links/forms and injected elements through the proxy — including
   programmatic `img.src` / `video.src` / `script.src` / `link.href`
   assignments (Three.js texture loaders and dynamic asset insertion).
-  JS bundles are rewritten too: `import()` / `export ... from` specifiers
-  in webpack/Vite bundles are re-pointed through `/proxy`, so lazy chunks
-  load recursively instead of 404ing against the proxy URL.
+  JS bundles are rewritten too: `export ... from` / side-effect `import`
+  specifiers are re-pointed through `/proxy` server-side, and every
+  `import(...)` call is wrapped in `__proxioImport(bundle, expr)` — the
+  shim resolves computed chunk URLs (webpack builds them at runtime as
+  `publicPath + chunkFile(id)`, never as literals) against the bundle's
+  target base, so lazy chunks load recursively instead of hitting the
+  proxy origin with the SPA fallback HTML.
   **Web Workers and SharedWorkers are proxied too**: the shim wraps worker
   construction with a blob bootstrap that reroutes worker `fetch` / XHR /
   `importScripts` through `/proxy`, so WebGL/WebGPU games doing chunk
