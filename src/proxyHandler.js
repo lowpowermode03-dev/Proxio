@@ -346,7 +346,7 @@ async function handleProxy(req, res) {
     }
 
     const contentType = upstream.headers['content-type'] || '';
-    const kind = contentTypeKind(contentType);
+    const kind = contentTypeKind(contentType, target.pathname);
     // 1xx / 204 / 304 never carry a body — never buffer them (a 304 with
     // a text/html content-type would otherwise be "rewritten" from an
     // empty body and served with a nonsense payload).
