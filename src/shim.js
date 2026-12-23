@@ -9,26 +9,41 @@
  *  - relative URLs are resolved against the ORIGINAL page URL (the browser
  *    only sees the Proxio origin, so native resolution would be wrong)
  *  - WebSocket connects via /proxy-ws
+ *  - Worker / SharedWorker scripts are loaded through a proxied blob
+ *    bootstrap that reroutes fetch/XHR/importScripts inside the worker
+ *    (workers have their own global scope and never see this shim)
  *  - dynamically-created anchors / forms / window.open() are rewritten
  *  - a MutationObserver rewrites src/href on elements added by scripts
+ *  - service worker registration is refused: a worker running against
+ *    the Proxio origin would intercept fetch below this shim and break
+ *    the proxy for the whole page
  *
  * Everything is best-effort and wrapped in try/catch so a shim failure can
- * never blank the page. This shim does not remove any security policy —
- * it only changes where this page's own requests are sent.
+ * never blank the page. This shim does not remove any security policy — it
+ * only changes where this page's own requests are sent.
+ *
+ * Debugging: set `window.__proxioDebug = true` (before or after load) to
+ * have caught errors logged instead of swallowed — a typo in one override
+ * would otherwise fail silently, with only "that one thing quietly does
+ * not get proxied" as a symptom.
  */
 const SHIM = `
 (function () {
   try {
+    // Defined first so the outer catch can always use it.
+    function dbg(e) {
+      try { if (window.__proxioDebug) console.warn('[Proxio shim]', e); } catch (x) {}
+    }
     var PAGE = window.__PROXIO_PAGE_URL__ || location.href;
     function b64url(str) {
       var b = btoa(unescape(encodeURIComponent(str)));
       return b.replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
     }
-    function isExternal(u) {
-      return /^https?:\\/\\//i.test(u) || /^\\/\\//.test(u);
-    }
     function skip(u) {
       return !u || /^(data|blob|javascript|mailto|tel|sms|about):/i.test(u) || u.charAt(0) === '#';
+    }
+    function accessToken() {
+      try { return sessionStorage.getItem('proxio_token') || ''; } catch (e) { return ''; }
     }
     function prox(u) {
       try {
@@ -40,12 +55,23 @@ const SHIM = `
         var abs = new URL(u, PAGE);
         if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return u;
         if (abs.origin === location.origin) return u;
-        var t = '';
-        try { t = sessionStorage.getItem('proxio_token') || ''; } catch (e) {}
+        var t = accessToken();
         return '/proxy?u=' + b64url(abs.href) + (t ? '&t=' + encodeURIComponent(t) : '');
-      } catch (e) { return u; }
+      } catch (e) { dbg(e); return u; }
+    }
+    function proxWs(u) {
+      try {
+        if (!u || typeof u !== 'string') return u;
+        if (u.indexOf('/proxy-ws?') === 0 || u.indexOf('/proxy?') === 0) return u;
+        var abs = new URL(u, PAGE);
+        if (abs.protocol !== 'ws:' && abs.protocol !== 'wss:') return u;
+        if (abs.host === location.host) return u; // already the Proxio host
+        var t = accessToken();
+        return '/proxy-ws?u=' + b64url(abs.href) + (t ? '&t=' + encodeURIComponent(t) : '');
+      } catch (e) { dbg(e); return u; }
     }
     window.__proxioProxy = prox;
+    window.__proxioProxyWs = proxWs;
 
     // fetch
     if (window.fetch) {
@@ -54,7 +80,7 @@ const SHIM = `
         try {
           if (typeof input === 'string') input = prox(input);
           else if (input && input.url) input = new Request(prox(input.url), input);
-        } catch (e) {}
+        } catch (e) { dbg(e); }
         return origFetch(input, init);
       };
     }
@@ -63,35 +89,107 @@ const SHIM = `
     if (window.XMLHttpRequest && XMLHttpRequest.prototype.open) {
       var origOpen = XMLHttpRequest.prototype.open;
       XMLHttpRequest.prototype.open = function () {
-        try { if (arguments[1]) arguments[1] = prox(String(arguments[1])); } catch (e) {}
+        try { if (arguments[1]) arguments[1] = prox(String(arguments[1])); } catch (e) { dbg(e); }
         return origOpen.apply(this, arguments);
       };
     }
 
-    // WebSocket
+    // WebSocket: route through /proxy-ws (handshake + raw pipe). The
+    // proxed URL is relative to the Proxio origin, which is exactly
+    // where the browser is.
     if (window.WebSocket) {
       var OrigWS = window.WebSocket;
       window.WebSocket = function (url, protocols) {
-        try {
-          var u = new URL(url, PAGE);
-          if ((u.protocol === 'ws:' || u.protocol === 'wss:') && u.origin !== ORIGIN) {
-            url = '/proxy-ws?u=' + b64url(u.href);
-          }
-        } catch (e) {}
+        try { url = proxWs(url); } catch (e) { dbg(e); }
         return protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
       };
       try {
         window.WebSocket.prototype = OrigWS.prototype;
         window.WebSocket.CONNECTING = 0; window.WebSocket.OPEN = 1;
         window.WebSocket.CLOSING = 2; window.WebSocket.CLOSED = 3;
-      } catch (e) {}
+      } catch (e) { dbg(e); }
     }
+
+    // Service workers: refuse registration. A service worker installed
+    // against the Proxio origin intercepts fetch below this shim, so
+    // proxied requests could bypass /proxy entirely and offline caches
+    // would key on the wrong origin. Sites that only use SW for
+    // offline/PWA niceties still work; SW-driven fetch interception is
+    // the part that must not run here.
+    try {
+      if (navigator && navigator.serviceWorker && typeof navigator.serviceWorker.register === 'function') {
+        navigator.serviceWorker.register = function () {
+          dbg(new Error('Proxio: service worker registration blocked in proxied pages'));
+          return Promise.reject(new Error('[Proxio] Service workers are disabled in proxied pages.'));
+        };
+      }
+    } catch (e) { dbg(e); }
+
+    // Workers: the shim never runs inside a worker's global scope, so
+    // without this, worker fetch/XHR/importScripts would hit the real
+    // target directly. Wrap the real constructor with a blob bootstrap
+    // that (a) reroutes worker fetch/XHR/importScripts through /proxy
+    // and (b) loads the real worker script, proxied. WebAssembly
+    // fetched from inside the worker then works for free, because
+    // fetch() is proxied there too.
+    function workerBootstrap(proxiedScriptUrl, isModule) {
+      // Built with string concatenation: no template literals inside
+      // this outer template literal. __prox returns an ABSOLUTE proxied
+      // URL because inside a worker, relative URLs resolve against the
+      // worker's own (blob:) script URL, not the page.
+      var lines = [
+        '// Proxio worker bootstrap: routes worker fetch/XHR/importScripts',
+        '// through /proxy, then loads the real worker script.',
+        'var __PAGE__ = ' + JSON.stringify(PAGE) + ';',
+        'function __b64url(s){var b=btoa(unescape(encodeURIComponent(s)));return b.replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"");}',
+        'function __prox(u){',
+        '  try{',
+        '    if(!u||/^(data|blob|javascript|mailto|tel|sms|about):/i.test(u)||u.charAt(0)==="#")return u;',
+        '    var abs=new URL(u,__PAGE__);',
+        '    if(abs.protocol!=="http:"&&abs.protocol!=="https:")return u;',
+        '    return self.location.origin+"/proxy?u="+__b64url(abs.href);',
+        '  }catch(e){return u;}',
+        '}',
+        'if(self.fetch){var __of=self.fetch.bind(self);self.fetch=function(i,init){try{if(typeof i==="string")i=__prox(i);else if(i&&i.url)i=new Request(__prox(i.url),i);}catch(e){}return __of(i,init);};}',
+        'if(self.XMLHttpRequest&&self.XMLHttpRequest.prototype.open){var __oo=self.XMLHttpRequest.prototype.open;self.XMLHttpRequest.prototype.open=function(){try{if(arguments[1])arguments[1]=__prox(String(arguments[1]));}catch(e){}return __oo.apply(this,arguments);};}',
+      ];
+      if (isModule) {
+        // Module workers have no importScripts; dynamic import() loads
+        // the proxied entry module. Nested relative imports inside it
+        // resolve against the proxied URL and may not work — see the
+        // Limitations note in the README.
+        return lines.join('\\n') + '\\nimport(' + JSON.stringify(proxiedScriptUrl) + ');\\n';
+      }
+      lines.push(
+        'var __ois=self.importScripts.bind(self);',
+        'self.importScripts=function(){for(var i=0;i<arguments.length;i++)arguments[i]=__prox(arguments[i]);return __ois.apply(null,arguments);};',
+        'importScripts(' + JSON.stringify(proxiedScriptUrl) + ');',
+      );
+      return lines.join('\\n') + '\\n';
+    }
+    function wrapWorker(Orig) {
+      return function (scriptUrl, opts) {
+        try {
+          if (typeof scriptUrl !== 'string' || !scriptUrl || /^(blob|data):/i.test(scriptUrl)) {
+            return new Orig(scriptUrl, opts);
+          }
+          var p = prox(scriptUrl);
+          if (p === scriptUrl || p.indexOf('/proxy?') !== 0) return new Orig(scriptUrl, opts);
+          var isModule = !!(opts && opts.type === 'module');
+          var src = workerBootstrap(location.origin + p, isModule);
+          var blobUrl = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
+          return new Orig(blobUrl, opts);
+        } catch (e) { dbg(e); return new Orig(scriptUrl, opts); }
+      };
+    }
+    if (window.Worker) { var OrigWorker = window.Worker; window.Worker = wrapWorker(OrigWorker); }
+    if (window.SharedWorker) { var OrigSharedWorker = window.SharedWorker; window.SharedWorker = wrapWorker(OrigSharedWorker); }
 
     // window.open
     if (window.open) {
       var origOpenWin = window.open.bind(window);
       window.open = function () {
-        try { if (typeof arguments[0] === 'string') arguments[0] = prox(arguments[0]); } catch (e) {}
+        try { if (typeof arguments[0] === 'string') arguments[0] = prox(arguments[0]); } catch (e) { dbg(e); }
         return origOpenWin.apply(null, arguments);
       };
     }
@@ -114,7 +212,7 @@ const SHIM = `
         e.preventDefault();
         if ((a.getAttribute('target') || '').toLowerCase() === '_blank') window.open(url);
         else location.href = url;
-      } catch (err) {}
+      } catch (err) { dbg(err); }
     });
     document.addEventListener('submit', function (e) {
       try {
@@ -147,24 +245,24 @@ const SHIM = `
           var url = prox(action);
           location.href = url + (url.indexOf('?') === -1 ? '?' : '&') + qs.toString();
         }
-      } catch (err) {}
+      } catch (err) { dbg(err); }
     });
 
     // sendBeacon (analytics / unload pings) and EventSource (SSE).
     if (navigator.sendBeacon) {
       var origBeacon = navigator.sendBeacon.bind(navigator);
       navigator.sendBeacon = function (url, data) {
-        try { url = prox(url); } catch (e) {}
+        try { url = prox(url); } catch (e) { dbg(e); }
         return origBeacon(url, data);
       };
     }
     if (window.EventSource) {
       var OrigES = window.EventSource;
       window.EventSource = function (url, init) {
-        try { url = prox(url); } catch (e) {}
+        try { url = prox(url); } catch (e) { dbg(e); }
         return init !== undefined ? new OrigES(url, init) : new OrigES(url);
       };
-      try { window.EventSource.prototype = OrigES.prototype; } catch (e) {}
+      try { window.EventSource.prototype = OrigES.prototype; } catch (e) { dbg(e); }
     }
 
     // Rewrite src/href on elements added after load.
@@ -180,7 +278,7 @@ const SHIM = `
                 // just absolute ones — relative dynamic srcs must not
                 // load from the Proxio origin.
                 if (v) { var p = prox(v); if (p !== v) node.setAttribute(attr, p); }
-              } catch (e) {}
+              } catch (e) { dbg(e); }
             });
             if (node.querySelectorAll) {
               node.querySelectorAll('a[href],img[src],script[src],iframe[src],link[href],form[action]').forEach(function (el) {
@@ -188,15 +286,15 @@ const SHIM = `
                   try {
                     var v = el.getAttribute(attr);
                     if (v) { var p = prox(v); if (p !== v) el.setAttribute(attr, p); }
-                  } catch (e) {}
+                  } catch (e) { dbg(e); }
                 });
               });
             }
           });
         });
       }).observe(document.documentElement, { childList: true, subtree: true });
-    } catch (e) {}
-  } catch (e) { /* never break the page */ }
+    } catch (e) { dbg(e); }
+  } catch (e) { dbg(e); /* never break the page */ }
 })();`;
 
 module.exports = { SHIM };

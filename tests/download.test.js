@@ -140,4 +140,56 @@ describe('page download', () => {
     const res = await fetch(`${base}/api/download`);
     assert.equal(res.status, 400);
   });
+
+  it('async jobs report progress and serve the finished zip', async () => {
+    const start = await fetch(`${base}/api/download`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: `http://127.0.0.1:${upstreamPort}/` }),
+    });
+    assert.equal(start.status, 202);
+    const { id } = await start.json();
+    assert.equal(typeof id, 'string');
+
+    // Poll until done (bounded).
+    let job = null;
+    for (let i = 0; i < 50; i++) {
+      const res = await fetch(`${base}/api/download/${id}`);
+      assert.equal(res.status, 200);
+      job = await res.json();
+      if (job.state !== 'working') break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(job.state, 'done', JSON.stringify(job));
+    assert.ok(job.filesTotal >= 4, `expected assets, got ${job.filesTotal}`);
+    assert.equal(job.filesDone, job.filesTotal);
+    assert.ok(job.bytes > 0);
+
+    const file = await fetch(`${base}/api/download/${id}/file`);
+    assert.equal(file.status, 200);
+    assert.match(file.headers.get('content-type'), /application\/zip/);
+    const entries = unzip(Buffer.from(await file.arrayBuffer()));
+    assert.ok(entries.has('index.html'));
+
+    // Unknown jobs 404.
+    const missing = await fetch(`${base}/api/download/nope`);
+    assert.equal(missing.status, 404);
+  });
+
+  it('async jobs surface target errors as state=error', async () => {
+    const start = await fetch(`${base}/api/download`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: `http://127.0.0.1:${upstreamPort}/pic.png` }),
+    });
+    const { id } = await start.json();
+    let job = null;
+    for (let i = 0; i < 50; i++) {
+      job = await (await fetch(`${base}/api/download/${id}`)).json();
+      if (job.state !== 'working') break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(job.state, 'error');
+    assert.match(job.error, /HTML page/);
+  });
 });

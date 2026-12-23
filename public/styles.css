@@ -121,10 +121,24 @@ button:focus-visible,input:focus-visible,select:focus-visible,.tile:focus-visibl
 .chip .x{color:var(--muted);padding:0 4px;font-size:12px;line-height:1}
 .chip .x:hover{color:var(--ink)}
 
-#privateBanner{display:flex;align-items:center;gap:8px;padding:6px 12px;font-size:12.5px;background:var(--surface-strong);border-bottom:1px solid var(--line);color:var(--muted)}
-#privateBanner .ic{width:13px;height:13px}
-#privateBanner button{margin-left:auto;padding:3px 11px;border:1px solid var(--line);border-radius:999px;font-size:12px}
-#privateBanner button:hover{background:var(--hover2)}
+#privateBanner,#gameHint{display:flex;align-items:center;gap:8px;padding:6px 12px;font-size:12.5px;background:var(--surface-strong);border-bottom:1px solid var(--line);color:var(--muted)}
+#privateBanner .ic,#gameHint .ic{width:13px;height:13px}
+#privateBanner button,#gameHint button{margin-left:auto;padding:3px 11px;border:1px solid var(--line);border-radius:999px;font-size:12px;background:transparent;color:inherit;cursor:pointer}
+#privateBanner button:hover,#gameHint button:hover{background:var(--hover2)}
+
+/* Page info popover (lock/globe icon in the address bar) */
+.page-info{position:fixed;top:96px;left:50%;transform:translateX(-50%);z-index:60;width:min(420px,calc(100vw - 32px));background:var(--surface-strong);border:1px solid var(--line);border-radius:12px;padding:14px 16px;box-shadow:0 12px 32px rgba(0,0,0,.35);backdrop-filter:blur(12px)}
+.page-info h3{margin:0 0 10px;font-size:13px}
+.page-info dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:12.5px}
+.page-info dt{color:var(--muted)}
+.page-info dd{margin:0;word-break:break-all}
+.page-info .btn{margin-top:12px}
+
+/* Not-responding overlay for a tab whose page never signalled load */
+.stuck-overlay{position:absolute;inset:0;z-index:5;display:grid;place-items:center;background:var(--bg);padding:24px}
+.stuck-box{text-align:center;max-width:360px}
+.stuck-title{font-size:16px;font-weight:600;margin:0 0 6px}
+.stuck-sub{color:var(--muted);font-size:13.5px;margin:0 0 18px}
 #loadingBar{height:2px;overflow:hidden;flex:0 0 auto}
 #loadingBar span{display:block;height:100%;width:0;background:var(--ink);transition:width .25s ease}
 

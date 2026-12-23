@@ -66,6 +66,11 @@ before(async () => {
       // windows-1252 body: "Café" is the byte 0xE9, not UTF-8.
       res.setHeader('Content-Type', 'text/html; charset=windows-1252');
       res.end(Buffer.concat([Buffer.from('<title>Caf'), Buffer.from([0xe9]), Buffer.from('</title><a href="/page2">next</a>')]));
+    } else if (req.url === '/large') {
+      res.setHeader('Content-Type', 'text/html');
+      res.end(`<!doctype html><html><head><title>Large</title></head><body>
+        <p>${'lorem ipsum dolor sit amet '.repeat(60)}</p>
+        <a href="/page2">next</a></body></html>`);
     } else if (req.url === '/img.png') {
       res.setHeader('Content-Type', 'image/png');
       res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
@@ -172,10 +177,25 @@ describe('proxy engine', () => {
 
   it('decompresses gzipped HTML before rewriting', async () => {
     const target = `http://127.0.0.1:${upstreamPort}/gzip-html`;
-    const { res, text } = await get('/proxy?u=' + proxyUrl(target).split('?u=')[1]);
+    // Identity accept-encoding: the rewritten page is sent uncompressed
+    // (fetch's default gzip acceptance is covered by the test below).
+    const res = await fetch(base + '/proxy?u=' + proxyUrl(target).split('?u=')[1], {
+      headers: { 'accept-encoding': 'identity' },
+    });
+    const text = await res.text();
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('content-encoding'), null);
     assert.match(text, /<title>Zipped<\/title>/);
+    assert.match(text, /href="\/proxy\?u=/);
+  });
+
+  it('re-gzips rewritten pages for clients that accept gzip', async () => {
+    const target = `http://127.0.0.1:${upstreamPort}/large`;
+    const res = await fetch(base + '/proxy?u=' + proxyUrl(target).split('?u=')[1]);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-encoding'), 'gzip');
+    // fetch decodes transparently; the body must still be rewritten.
+    const text = await res.text();
     assert.match(text, /href="\/proxy\?u=/);
   });
 
@@ -258,6 +278,25 @@ describe('rewriter unit', () => {
     assert.ok(out.includes('<title>a href="https://example.com/t"</title>'), 'title body must be verbatim');
     assert.ok(out.includes('<a href="https://example.com/inner">x</a>'), 'textarea body must be verbatim');
     assert.ok(!out.includes('href="https://example.com/real"'), 'real link must be proxied');
+  });
+
+  it('rewrites importmap URL values', () => {
+    const out = rewriteHtml(
+      `<script type="importmap">{"imports":{"three":"https://cdn.example/three.module.js","./local":"./lib.js"},"scopes":{"/app/":{"x":"/x.js"}}}</script>`,
+      'https://example.com/',
+    );
+    const m = out.match(/<script type="importmap">([\s\S]*?)<\/script>/);
+    const map = JSON.parse(m[1]);
+    assert.equal(fromBase64Url(map.imports.three.split('?u=')[1]), 'https://cdn.example/three.module.js');
+    assert.equal(fromBase64Url(map.imports['./local'].split('?u=')[1]), 'https://example.com/lib.js');
+    assert.equal(fromBase64Url(map.scopes['/app/'].x.split('?u=')[1]), 'https://example.com/x.js');
+    // Bare specifier keys are not rewritten.
+    assert.ok(map.imports.three.startsWith('/proxy?u='));
+  });
+
+  it('leaves a malformed importmap untouched', () => {
+    const out = rewriteHtml('<script type="importmap">{not json</script>', 'https://example.com/');
+    assert.ok(out.includes('{not json'));
   });
 
   it('does not inject the shim into SVG documents', () => {
