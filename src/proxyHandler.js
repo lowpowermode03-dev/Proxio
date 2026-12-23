@@ -164,6 +164,20 @@ function decodeBuffered(buffer, encoding) {
   }
 }
 
+function decodeText(buffer, contentType) {
+  // Honour the declared charset (windows-1252, iso-8859-1, shift_jis, …)
+  // instead of always treating bytes as UTF-8, which mangles accents.
+  const m = String(contentType || '').match(/charset=([^\s;]+)/i);
+  if (m) {
+    try {
+      return new TextDecoder(m[1].replace(/^["']|["']$/g, '')).decode(buffer);
+    } catch {
+      // Unknown label — fall through to UTF-8.
+    }
+  }
+  return buffer.toString('utf8');
+}
+
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -244,7 +258,7 @@ function fetchUpstream({ method, target, headers, body }) {
       (method === 'GET' || method === 'HEAD') &&
       err &&
       !err.status &&
-      ['ECONNRESET', 'EPIPE', 'ECONNABORTED', 'EHOSTUNREACH', 'ENETUNREACH'].includes(err.code);
+      ['ECONNRESET', 'EPIPE', 'ECONNABORTED'].includes(err.code);
     if (!retryable) {
       throw err instanceof ProxyError
         ? err
@@ -372,7 +386,8 @@ async function handleProxy(req, res) {
       }
       let rewritten;
       try {
-        const text = decodeBuffered(Buffer.concat(chunks), upstream.headers['content-encoding']).toString('utf8');
+        const decoded = decodeBuffered(Buffer.concat(chunks), upstream.headers['content-encoding']);
+        const text = decodeText(decoded, contentType);
         rewritten = rewriteBody(kind, text, target.href, (u) => proxyUrl(u, req.query.t || ''));
       } catch (err) {
         return errorPage(res, 502, 'Could not decode page', err.message, { isDocument });
@@ -423,6 +438,7 @@ function attachWebSocket(server) {
       }
       await validateAndResolve(wsUrl.href.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:'), {
         allowPrivate: config.allowPrivate,
+        selfOrigin: `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`,
       });
       if (config.accessToken && parsed.searchParams.get('t') !== config.accessToken) {
         socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
@@ -446,7 +462,12 @@ function attachWebSocket(server) {
         ? jar.getHeader(decodeURIComponent(sidMatch[1]), wsUrl.hostname, wsUrl.pathname, isSecure)
         : undefined;
 
+      let handshakeSent = false;
       const forwardHandshake = () => {
+        // tls.connect emits both 'connect' (TCP) and 'secureConnect' (TLS);
+        // write the handshake exactly once, after TLS completes.
+        if (handshakeSent) return;
+        handshakeSent = true;
         clearTimeout(handshakeTimeout);
         const lines = [`GET ${wsUrl.pathname}${wsUrl.search} HTTP/1.1`, `Host: ${wsUrl.host}`, `Origin: ${wsUrl.origin}`];
         for (const [k, v] of Object.entries(req.headers)) {
@@ -459,8 +480,8 @@ function attachWebSocket(server) {
         upstreamSocket.write(lines.join('\r\n') + '\r\n\r\n');
         if (head?.length) upstreamSocket.write(head);
       };
-      upstreamSocket.on('connect', forwardHandshake);
-      upstreamSocket.on('secureConnect', forwardHandshake);
+      if (isSecure) upstreamSocket.on('secureConnect', forwardHandshake);
+      else upstreamSocket.on('connect', forwardHandshake);
       upstreamSocket.on('error', () => socket.destroy());
       socket.on('error', () => upstreamSocket.destroy());
       upstreamSocket.pipe(socket);

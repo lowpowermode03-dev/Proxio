@@ -63,7 +63,7 @@ const SHIM = `
     if (window.XMLHttpRequest && XMLHttpRequest.prototype.open) {
       var origOpen = XMLHttpRequest.prototype.open;
       XMLHttpRequest.prototype.open = function () {
-        try { if (typeof arguments[1] === 'string') arguments[1] = prox(arguments[1]); } catch (e) {}
+        try { if (arguments[1]) arguments[1] = prox(String(arguments[1])); } catch (e) {}
         return origOpen.apply(this, arguments);
       };
     }

@@ -134,7 +134,17 @@ function loadTileOrder() { try { return JSON.parse(localStorage.getItem('proxio.
 function visibleShortcuts() {
   const hidden = new Set(loadHiddenTiles());
   const order = loadTileOrder();
-  const all = [...SHORTCUTS, ...loadCustomShortcuts().filter((s) => !SHORTCUTS.some(([n, u]) => u === s.url))];
+  // A custom entry with the same URL as a built-in overrides it (name
+  // edits stick); other customs append after the built-ins.
+  const customs = loadCustomShortcuts();
+  const customByUrl = new Map(customs.map((s) => [s.url, s]));
+  const all = SHORTCUTS.map(([n, u]) => {
+    const c = customByUrl.get(u);
+    return c ? [c.name, c.url] : [n, u];
+  });
+  for (const s of customs) {
+    if (!SHORTCUTS.some(([, u]) => u === s.url)) all.push([s.name, s.url]);
+  }
   const seen = new Set();
   const uniq = all.filter(([n, u]) => hidden.has(u) ? false : (!seen.has(u) && seen.add(u)));
   uniq.sort((a, b) => {
@@ -237,7 +247,7 @@ function closeTab(id) {
 function renderTabs() {
   $('#tabs').innerHTML = tabs.map((t) => `
     <div class="tab ${t.id === activeTabId ? 'active' : ''}" data-tab-id="${t.id}" role="tab" title="${escapeHtml(t.title)}">
-      <span class="tab-favicon">${t.favicon ? `<img src="${escapeHtml(t.favicon)}" alt="">` : icon('globe')}</span>
+      <span class="tab-favicon">${icon('globe')}${t.favicon ? `<img src="${escapeHtml(t.favicon)}" alt="" onerror="this.remove()">` : ''}</span>
       ${t.loading ? '<span class="tab-spinner"></span>' : ''}
       <span class="tab-title">${escapeHtml(t.title)}</span>
       <button class="tab-close" data-close="${t.id}" aria-label="Close tab">${icon('x')}</button>

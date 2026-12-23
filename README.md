@@ -30,8 +30,8 @@ still be displayed when they permit proxied access.
 - Compact monochrome chrome (IProxy-inspired): translucent blurred bars over
   a customizable background, 12px tabs, bordered circular icon buttons
 - Homepage: engine selector inside the search pill, draggable favicon
-  shortcut tiles (add/edit/remove), recently-visited, pencil popover for
-  appearance, search and privacy
+  shortcut tiles (add/edit/remove — renaming a built-in tile sticks),
+  recently-visited, pencil popover for appearance, search and privacy
 - Search: Google, Bing, DuckDuckGo, Brave — automatic URL vs. query detection
 - Keyboard: `Ctrl+T` new tab · `Ctrl+W` close · `Ctrl+L` address bar ·
   `Ctrl+R` refresh · `Ctrl+Shift+N` private · `Ctrl+Tab` cycle · `Alt+←/→` history
