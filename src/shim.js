@@ -73,6 +73,47 @@ const SHIM = `
     window.__proxioProxy = prox;
     window.__proxioProxyWs = proxWs;
 
+    // Element .src setters: Three.js texture loaders, game engines and
+    // dynamic script/media insertion set img.src = '/textures/x.png'
+    // directly. The MutationObserver only sees DOM insertion, and the
+    // fetch starts before its microtask runs — so wrap the IDL setters
+    // themselves. Parsed HTML is already rewritten server-side; prox()
+    // is idempotent for /proxy?u= values, so no double-proxying.
+    function overrideProp(proto, name, rewrite) {
+      try {
+        var desc = Object.getOwnPropertyDescriptor(proto, name);
+        if (!desc || !desc.set || !desc.get) return;
+        Object.defineProperty(proto, name, {
+          configurable: true,
+          enumerable: desc.enumerable,
+          get: desc.get,
+          set: function (v) { desc.set.call(this, typeof v === 'string' ? rewrite(v) : v); },
+        });
+      } catch (e) { dbg(e); }
+    }
+    function proxSrcset(v) {
+      try {
+        if (!v || v.indexOf('data:') === 0) return v;
+        return v.split(',').map(function (entry) {
+          // Double backslash: this is a template literal, so \\s in
+          // the source becomes \s in the shim's regex.
+          var parts = entry.trim().split(/\\s+/);
+          if (!parts[0]) return entry;
+          return [prox(parts[0])].concat(parts.slice(1)).join(' ');
+        }).join(', ');
+      } catch (e) { dbg(e); return v; }
+    }
+    try {
+      if (window.HTMLImageElement) {
+        overrideProp(window.HTMLImageElement.prototype, 'src', prox);
+        overrideProp(window.HTMLImageElement.prototype, 'srcset', proxSrcset);
+      }
+      if (window.HTMLMediaElement) overrideProp(window.HTMLMediaElement.prototype, 'src', prox);
+      if (window.HTMLSourceElement) overrideProp(window.HTMLSourceElement.prototype, 'src', prox);
+      if (window.HTMLScriptElement) overrideProp(window.HTMLScriptElement.prototype, 'src', prox);
+      if (window.HTMLLinkElement) overrideProp(window.HTMLLinkElement.prototype, 'href', prox);
+    } catch (e) { dbg(e); }
+
     // fetch
     if (window.fetch) {
       var origFetch = window.fetch.bind(window);

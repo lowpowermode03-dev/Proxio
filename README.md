@@ -17,8 +17,11 @@ still be displayed when they permit proxied access.
 ### Browser
 - **Real server-side proxy** — HTML, CSS and SVG are URL-rewritten; a runtime
   shim routes `fetch`, `XMLHttpRequest`, `WebSocket`, `window.open`,
-  dynamic links/forms and injected elements through the proxy. JS bundles
-  are served as-is and their runtime requests are intercepted by the shim.
+  dynamic links/forms and injected elements through the proxy — including
+  programmatic `img.src` / `video.src` / `script.src` / `link.href`
+  assignments (Three.js texture loaders and dynamic asset insertion).
+  JS bundles are served as-is and their runtime requests are intercepted
+  by the shim.
   **Web Workers and SharedWorkers are proxied too**: the shim wraps worker
   construction with a blob bootstrap that reroutes worker `fetch` / XHR /
   `importScripts` through `/proxy`, so WebGL/WebGPU games doing chunk
@@ -92,8 +95,8 @@ Copy `.env.example` to `.env` (real environment variables take precedence):
 | `PROXIO_MAX_REDIRECTS` | `10` | (Browser-followed proxied redirects) |
 | `PROXIO_MAX_REWRITE_BYTES` | `5242880` | Max buffered/rewritten response |
 | `PROXIO_MAX_BODY_BYTES` | `10485760` | Max proxied request body |
-| `PROXIO_PROXY_RATE_LIMIT` | `600` | Proxy requests / window / IP |
-| `PROXIO_PROXY_SESSION_RATE_LIMIT` | `600` | Proxy requests / window / Proxio session (`0` disables) |
+| `PROXIO_PROXY_RATE_LIMIT` | `5000` | Proxy requests / window / IP (`0` = unlimited, private use only) |
+| `PROXIO_PROXY_SESSION_RATE_LIMIT` | `5000` | Proxy requests / window / Proxio session (`0` disables) |
 | `PROXIO_RATE_WINDOW_MS` | `60000` | Rate-limit window |
 | `PROXIO_FORCE_ENGLISH` | `true` | Force `Accept-Language: en-US` upstream (prevents French Google) |
 | `PROXIO_CROSS_ORIGIN_ISOLATION` | `false` | Serve COOP/COEP/CORP for SharedArrayBuffer / multithreaded WebGPU |
