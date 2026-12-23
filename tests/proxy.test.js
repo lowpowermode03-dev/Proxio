@@ -62,6 +62,10 @@ before(async () => {
     } else if (req.url === '/not-modified') {
       res.writeHead(304, { 'Content-Type': 'text/html' });
       res.end();
+    } else if (req.url === '/latin1') {
+      // windows-1252 body: "Café" is the byte 0xE9, not UTF-8.
+      res.setHeader('Content-Type', 'text/html; charset=windows-1252');
+      res.end(Buffer.concat([Buffer.from('<title>Caf'), Buffer.from([0xe9]), Buffer.from('</title><a href="/page2">next</a>')]));
     } else if (req.url === '/img.png') {
       res.setHeader('Content-Type', 'image/png');
       res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
@@ -193,6 +197,14 @@ describe('proxy engine', () => {
     });
     const seen = JSON.parse(await res.text());
     assert.equal(seen.acceptLanguage, 'fr-FR,fr;q=0.9');
+  });
+
+  it('decodes non-UTF-8 pages by their declared charset', async () => {
+    const target = `http://127.0.0.1:${upstreamPort}/latin1`;
+    const { res, text } = await get('/proxy?u=' + proxyUrl(target).split('?u=')[1]);
+    assert.equal(res.status, 200);
+    assert.match(text, /<title>Café<\/title>/);
+    assert.match(text, /href="\/proxy\?u=/);
   });
 
   it('passes 304 responses through without buffering', async () => {
