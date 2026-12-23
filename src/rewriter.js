@@ -402,7 +402,8 @@ function contentTypeKind(contentType = '') {
   if (ct === 'text/html' || ct === 'application/xhtml+xml') return 'html';
   if (ct === 'text/css') return 'css';
   if (ct === 'image/svg+xml') return 'svg';
-  if (ct === 'text/javascript' || ct === 'application/javascript' || ct === 'application/x-javascript') return 'js';
+  if (ct === 'text/javascript' || ct === 'application/javascript' || ct === 'application/x-javascript' ||
+      ct === 'text/ecmascript' || ct === 'application/ecmascript' || ct === 'text/jscript' || ct === 'application/jscript') return 'js';
   return null; // binary / other: stream through untouched
 }
 
