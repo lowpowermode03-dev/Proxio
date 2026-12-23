@@ -9,8 +9,9 @@ process.env.PROXIO_PROXY_RATE_LIMIT = '1000';
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const zlib = require('node:zlib');
 const { createApp } = require('../server');
-const { proxyUrl, fromBase64Url, rewriteHtml, rewriteCssUrls } = require('../src/rewriter');
+const { proxyUrl, fromBase64Url, rewriteHtml, rewriteCssUrls, rewriteBody } = require('../src/rewriter');
 const { isBlockedIP } = require('../src/ssrf');
 
 let upstream, proxio, upstreamPort, base;
@@ -45,6 +46,18 @@ before(async () => {
         res.setHeader('Content-Type', 'text/plain');
         res.end(`${req.method}:${body}`);
       });
+    } else if (req.url === '/echo-headers') {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({
+        origin: req.headers.origin || null,
+        referer: req.headers.referer || null,
+        cookie: req.headers.cookie || null,
+      }));
+    } else if (req.url === '/gzip-html') {
+      // Upstream ignores Accept-Encoding: identity and still gzips.
+      res.setHeader('Content-Type', 'text/html');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.end(zlib.gzipSync('<title>Zipped</title><a href="/page2">next</a>'));
     } else if (req.url === '/img.png') {
       res.setHeader('Content-Type', 'image/png');
       res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
@@ -131,6 +144,33 @@ describe('proxy engine', () => {
     assert.equal(await res.text(), 'POST:hello-form');
   });
 
+  it('rewrites Origin to the target and drops a proxy-origin Referer on POST', async () => {
+    const target = `http://127.0.0.1:${upstreamPort}/echo-headers`;
+    const res = await fetch(base + '/proxy?u=' + proxyUrl(target).split('?u=')[1], {
+      method: 'POST',
+      headers: {
+        'content-type': 'text/plain',
+        // What a browser inside the proxied page actually sends.
+        origin: base,
+        referer: `${base}/proxy?u=Zm9v`,
+      },
+      body: 'x=1',
+      redirect: 'manual',
+    });
+    const seen = JSON.parse(await res.text());
+    assert.equal(seen.origin, `http://127.0.0.1:${upstreamPort}`);
+    assert.equal(seen.referer, null);
+  });
+
+  it('decompresses gzipped HTML before rewriting', async () => {
+    const target = `http://127.0.0.1:${upstreamPort}/gzip-html`;
+    const { res, text } = await get('/proxy?u=' + proxyUrl(target).split('?u=')[1]);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-encoding'), null);
+    assert.match(text, /<title>Zipped<\/title>/);
+    assert.match(text, /href="\/proxy\?u=/);
+  });
+
   it('streams binary assets untouched', async () => {
     const res = await fetch(base + '/proxy?u=' + proxyUrl(`http://127.0.0.1:${upstreamPort}/img.png`).split('?u=')[1]);
     assert.equal(res.status, 200);
@@ -154,6 +194,23 @@ describe('rewriter unit', () => {
     const out = rewriteHtml('<a href="#top">x</a><img src="data:image/png;base64,AAA">', 'https://example.com/');
     assert.match(out, /href="#top"/);
     assert.match(out, /data:image\/png/);
+  });
+
+  it('rewrites a script src but leaves inline script code untouched', () => {
+    const out = rewriteHtml(
+      `<script src="/app.js"></script><script>var tpl = '<a href="https://example.com/inner">x</a>';</script><a href="https://example.com/real">y</a>`,
+      'https://example.com/',
+    );
+    assert.match(out, /<script src="\/proxy\?u=/);
+    assert.ok(out.includes(`var tpl = '<a href="https://example.com/inner">x</a>'`), 'script body must pass through verbatim');
+    assert.ok(!out.includes('href="https://example.com/real"'), 'real link must be proxied');
+    assert.match(out, /href="\/proxy\?u=/);
+  });
+
+  it('does not inject the shim into SVG documents', () => {
+    const out = rewriteBody('svg', '<svg xmlns="http://www.w3.org/2000/svg"><a href="https://example.com/pic"><text>hi</text></a></svg>', 'https://example.com/');
+    assert.ok(!out.includes('__PROXIO_ORIGIN__'), 'no shim markers in SVG');
+    assert.match(out, /href="\/proxy\?u=/);
   });
   it('rewriteCssUrls resolves relative urls', () => {
     const out = rewriteCssUrls('.a{background:url(img.png)}', 'https://example.com/css/main.css');

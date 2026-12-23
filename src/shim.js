@@ -93,28 +93,76 @@ const SHIM = `
       };
     }
 
-    // Clicks / submits on dynamically injected content (capture phase).
+    // Clicks / submits: bubble phase on purpose. The page's own handlers
+    // run first; if one already preventDefault()ed (SPA routers, React
+    // onSubmit, JS-validated forms), leave it alone. Only intercept
+    // unhandled navigations so app behaviour is not hijacked.
     document.addEventListener('click', function (e) {
       try {
+        if (e.defaultPrevented) return;
         var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-        if (a && a.getAttribute('href') && isExternal(a.getAttribute('href'))) {
-          e.preventDefault();
-          location.href = prox(a.getAttribute('href'));
-        }
+        if (!a) return;
+        var href = a.getAttribute('href');
+        if (!href || href.charAt(0) === '#' || /^(data|blob|javascript|mailto|tel|sms|about):/i.test(href)) return;
+        if (href.indexOf('/proxy?') === 0) return; // already proxied (rewritten)
+        if (a.hasAttribute('download')) return; // browser downloads via the rewritten href
+        var url = prox(href);
+        if (url === href || url.indexOf('/proxy?') !== 0) return; // prox() left it alone
+        e.preventDefault();
+        if ((a.getAttribute('target') || '').toLowerCase() === '_blank') window.open(url);
+        else location.href = url;
       } catch (err) {}
-    }, true);
+    });
     document.addEventListener('submit', function (e) {
       try {
+        if (e.defaultPrevented) return;
         var f = e.target;
-        if (f && f.getAttribute && f.getAttribute('action') && isExternal(f.getAttribute('action'))) {
-          e.preventDefault();
+        if (!f || !f.getAttribute || f.getAttribute('data-proxio-submitted')) return;
+        var action = f.getAttribute('action') || PAGE;
+        if (/^(data|blob|javascript|mailto|tel|sms|about):/i.test(action)) return;
+        var method = (f.getAttribute('method') || 'get').toLowerCase();
+        if (method === 'dialog') return; // dialog forms are not navigations
+        e.preventDefault();
+        if (method === 'post') {
+          // Preserve a real POST (method, enctype, file inputs) through
+          // the proxy instead of downgrading to a GET navigation — login
+          // forms break if their POST is lost. A hidden clone submits
+          // natively; the proxy forwards the body and the browser follows
+          // the proxied redirect.
+          var clone = f.cloneNode(true);
+          clone.setAttribute('action', prox(action));
+          clone.setAttribute('method', 'post');
+          clone.setAttribute('data-proxio-submitted', '1');
+          clone.style.display = 'none';
+          document.body.appendChild(clone);
+          clone.submit();
+          clone.remove();
+        } else {
           var data = new FormData(f);
           var qs = new URLSearchParams();
           data.forEach(function (v, k) { qs.append(k, v); });
-          location.href = prox(f.getAttribute('action')) + (f.getAttribute('action').indexOf('?') === -1 ? '?' : '&') + qs.toString();
+          var url = prox(action);
+          location.href = url + (url.indexOf('?') === -1 ? '?' : '&') + qs.toString();
         }
       } catch (err) {}
-    }, true);
+    });
+
+    // sendBeacon (analytics / unload pings) and EventSource (SSE).
+    if (navigator.sendBeacon) {
+      var origBeacon = navigator.sendBeacon.bind(navigator);
+      navigator.sendBeacon = function (url, data) {
+        try { url = prox(url); } catch (e) {}
+        return origBeacon(url, data);
+      };
+    }
+    if (window.EventSource) {
+      var OrigES = window.EventSource;
+      window.EventSource = function (url, init) {
+        try { url = prox(url); } catch (e) {}
+        return init !== undefined ? new OrigES(url, init) : new OrigES(url);
+      };
+      try { window.EventSource.prototype = OrigES.prototype; } catch (e) {}
+    }
 
     // Rewrite src/href on elements added after load.
     try {

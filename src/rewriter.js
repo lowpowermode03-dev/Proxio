@@ -61,13 +61,25 @@ function rewriteSrcset(srcset, base, makeProxyUrl = proxyUrl) {
 
 const ATTR_NAMES = 'href|src|action|poster|data|cite|background|formaction|longdesc';
 
-function rewriteHtml(html, baseUrl, makeProxyUrl = proxyUrl) {
-  let out = String(html);
+/** Rewrite quoted / unquoted URL attributes in a markup fragment. */
+function rewriteAttrRefs(text, baseUrl, makeProxyUrl) {
+  let out = text;
+  out = out.replace(
+    new RegExp(`(\\b(?:${ATTR_NAMES})\\s*=\\s*)(["'])([^"']*)\\2`, 'gi'),
+    (m, prefix, q, ref) => `${prefix}${q}${rewriteRef(baseUrl, ref, makeProxyUrl)}${q}`,
+  );
+  // Unquoted URL attributes
+  const bt = String.fromCharCode(96); // backtick, kept out of the template literal
+  out = out.replace(
+    new RegExp(`(\\b(?:${ATTR_NAMES})\\s*=\\s*)([^\\s"'${bt}]+)`, 'gi'),
+    (m, prefix, ref) => `${prefix}${rewriteRef(baseUrl, ref, makeProxyUrl)}`,
+  );
+  return out;
+}
 
-  // A <base> element would make the browser resolve relative URLs against
-  // the Proxio origin. Remove it; we rewrite relative refs against the
-  // original page URL server-side instead.
-  out = out.replace(/<base\b[^>]*>/gi, '');
+/** Rewrite one non-script segment of a document (meta, srcset, style, attrs). */
+function rewriteSegment(segment, baseUrl, makeProxyUrl) {
+  let out = segment;
 
   // Meta refresh: content="0; url=https://…"
   out = out.replace(/<meta\b[^>]*>/gi, (tag) => {
@@ -100,26 +112,44 @@ function rewriteHtml(html, baseUrl, makeProxyUrl = proxyUrl) {
     return m.replace(css, rewriteCssUrls(css, baseUrl, makeProxyUrl));
   });
 
-  // Quoted URL attributes
-  out = out.replace(
-    new RegExp(`(\\b(?:${ATTR_NAMES})\\s*=\\s*)(["'])([^"']*)\\2`, 'gi'),
-    (m, prefix, q, ref) => `${prefix}${q}${rewriteRef(baseUrl, ref, makeProxyUrl)}${q}`,
-  );
-  // Unquoted URL attributes
-  const bt = String.fromCharCode(96); // backtick, kept out of the template literal
-  out = out.replace(
-    new RegExp(`(\\b(?:${ATTR_NAMES})\\s*=\\s*)([^\\s"'${bt}]+)`, 'gi'),
-    (m, prefix, ref) => `${prefix}${rewriteRef(baseUrl, ref, makeProxyUrl)}`,
-  );
+  return rewriteAttrRefs(out, baseUrl, makeProxyUrl);
+}
 
-  // Inject origin markers + runtime shim as early as possible.
-  const marker = `<script>window.__PROXIO_ORIGIN__=${JSON.stringify(new URL(baseUrl).origin)};window.__PROXIO_PAGE_URL__=${JSON.stringify(baseUrl)};</script><script>${SHIM}</script>`;
-  if (/<head\b[^>]*>/i.test(out)) {
-    out = out.replace(/<head\b[^>]*>/i, (head) => head + marker);
-  } else if (/<html\b[^>]*>/i.test(out)) {
-    out = out.replace(/<html\b[^>]*>/i, (htmlTag) => `${htmlTag}<head>${marker}</head>`);
-  } else {
-    out = marker + out;
+function rewriteHtml(html, baseUrl, makeProxyUrl = proxyUrl, opts = {}) {
+  let out = String(html);
+
+  // A <base> element would make the browser resolve relative URLs against
+  // the Proxio origin. Remove it; we rewrite relative refs against the
+  // original page URL server-side instead.
+  out = out.replace(/<base\b[^>]*>/gi, '');
+
+  // Shield inline <script> bodies: only the opening tag's attributes are
+  // rewritten. Rewriting href=/src= patterns inside JS strings (common
+  // in SPAs and JSON blobs) corrupts the script and glitches the page.
+  const scriptRe = /(<script\b[^>]*>)([\s\S]*?)(<\/script\s*>)/gi;
+  let shielded = '';
+  let lastIndex = 0;
+  let match;
+  while ((match = scriptRe.exec(out)) !== null) {
+    shielded += rewriteSegment(out.slice(lastIndex, match.index), baseUrl, makeProxyUrl);
+    shielded += rewriteAttrRefs(match[1], baseUrl, makeProxyUrl) + match[2] + match[3];
+    lastIndex = match.index + match[0].length;
+  }
+  shielded += rewriteSegment(out.slice(lastIndex), baseUrl, makeProxyUrl);
+  out = shielded;
+
+  // Inject origin markers + runtime shim as early as possible. Skipped
+  // for SVG (no <head>, often an XML prolog — prepending scripts breaks
+  // the document; SVG needs no fetch/XHR routing anyway).
+  if (opts.injectShim !== false) {
+    const marker = `<script>window.__PROXIO_ORIGIN__=${JSON.stringify(new URL(baseUrl).origin)};window.__PROXIO_PAGE_URL__=${JSON.stringify(baseUrl)};</script><script>${SHIM}</script>`;
+    if (/<head\b[^>]*>/i.test(out)) {
+      out = out.replace(/<head\b[^>]*>/i, (head) => head + marker);
+    } else if (/<html\b[^>]*>/i.test(out)) {
+      out = out.replace(/<html\b[^>]*>/i, (htmlTag) => `${htmlTag}<head>${marker}</head>`);
+    } else {
+      out = marker + out;
+    }
   }
   return out;
 }
@@ -135,7 +165,7 @@ function contentTypeKind(contentType = '') {
 function rewriteBody(kind, body, baseUrl, makeProxyUrl = proxyUrl) {
   if (kind === 'html') return rewriteHtml(body, baseUrl, makeProxyUrl);
   if (kind === 'css') return rewriteCssUrls(body, baseUrl, makeProxyUrl);
-  if (kind === 'svg') return rewriteHtml(body, baseUrl, makeProxyUrl);
+  if (kind === 'svg') return rewriteHtml(body, baseUrl, makeProxyUrl, { injectShim: false });
   return body;
 }
 

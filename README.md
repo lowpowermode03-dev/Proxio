@@ -124,6 +124,7 @@ public/app.js          Tabs, navigation, history, settings
 tests/proxy.test.js    Integration + unit tests
 api/index.js           Vercel serverless entry (best-effort, see below)
 Dockerfile             Container image
+app.yaml               Wasmer Edge app manifest (see docs/WASMER.md)
 ```
 
 ## Deployment
@@ -148,6 +149,15 @@ for HTTP browsing, but serverless platforms time out long requests, do not
 support WebSocket upgrades, and reset the in-memory cookie jar — prefer a
 Node host for the full experience.
 
+**Wasmer Edge:** deploy from the website only — sign in at
+wasmer.io, Import from GitHub, pick this repo + `main` (see
+`docs/WASMER.md`). No CLI, no login command, no owner entry.
+Wasmer Edge runs Node 24 (beta, QuickJS), so HTTP browsing,
+rewriting, and downloads work, but the in-memory cookie jar is
+per-instance and WebSocket behavior must be verified after deploy —
+treat it as a supported-but-beta target, not a replacement for a
+long-lived Node host.
+
 ## Limitations
 
 Proxio is broad, not universal. Expect issues with:
@@ -156,6 +166,19 @@ Proxio is broad, not universal. Expect issues with:
   from documents the user explicitly navigates to through its own proxy —
   it never disables a third-party policy for other purposes. Pages that
   *detect* proxying and refuse to render will still refuse.
+- **Authentication / signing in (including Google).** Proxio does its
+  best for sign-in flows: it forwards your real browser User-Agent,
+  keeps cookies server-side per domain (so `Domain=.google.com`
+  cookies set by `accounts.google.com` reach `www.google.com`),
+  rewrites `Referer`/`Origin` to the target, and preserves POST form
+  submissions. But Google and similar services may still refuse
+  sign-in through *any* third-party proxy — datacenter IP reputation,
+  reCAPTCHA/bot checks, TLS fingerprinting, and IP/device binding are
+  site-side anti-abuse policies that Proxio intentionally does not
+  defeat. If Google shows "This browser may not be secure" or loops
+  you through CAPTCHAs, that is the site blocking proxies, not a
+  Proxio bug. Hosts with residential IPs fare better than cloud
+  platforms; nothing is guaranteed.
 - **Authentication.** Cookies/sessions work server-side, but OAuth flows,
   MFA, WebAuthn/passkeys and sites that bind sessions to the client IP or
   fingerprint will often fail.

@@ -1,0 +1,118 @@
+# Proxio on Wasmer Edge — deploy from the website only
+
+This is the **no-CLI** path: no `wasmer` install, no `wasmer login`,
+no owner/username to type anywhere. Everything happens in the
+Wasmer dashboard, and every future merge to `main` redeploys
+automatically.
+
+## Deploy (website only)
+
+1. Sign in at <https://wasmer.io> (browser sign-in only).
+2. **Merge the open PR into `main` first** — the dashboard deploys
+   from the `main` branch, so `main` must contain the latest code.
+3. Go to <https://wasmer.io/new> and choose **Deploy / Import from
+   GitHub**.
+4. Authorize the Wasmer GitHub app and grant it access to this
+   repository (granting just this repo is enough).
+5. Pick `lowpowermode03-dev/Proxio` and set the production branch to
+   **`main`**.
+6. Leave the build settings empty. Wasmer reads `app.yaml` from the
+   repo (app name `proxio`, a single pinned region, and an
+   `/api/health` health check) and detects Node from `package.json`
+   (`npm start`). There is no `owner` field to fill in — the app is
+   created under your signed-in account.
+7. Click **Deploy**. You get `https://proxio.wasmer.app`, or
+   `https://proxio-<your-username>.wasmer.app` if the plain name is
+   taken by someone else.
+
+After that, merging a PR into `main` redeploys automatically. No
+tokens, no local commands, nothing to configure in git.
+
+> Fallback: if the dashboard only offers "connect Git to an existing
+> app" instead of creating one from a repo, a one-time CLI deploy
+> (`npm run deploy:wasmer`) is needed first, then connect Git in the
+> app's Settings. The create-from-repo path above should work for a
+> fresh app and needs no CLI.
+
+## Compatibility assessment (read this first)
+
+Wasmer Edge Node.js support is **beta**, powered by
+[Edge.js](https://wasmer.io/posts/edgejs-safe-nodejs-using-wasm-sandbox)
+on QuickJS. As of this writing:
+
+- **Node 24.x only**, QuickJS only (V8 still in testing). Proxio
+  works on Node 22 locally, so `package.json` declares `>=22`; Node 24
+  satisfies it. Proxio does not use `node:cluster`, which is the one
+  Node module Wasmer flags as unavailable.
+- **DNS and TLS are well covered.** Edge.js reports `node:dns` 18/18,
+  `node:tls` 195/195 and `node:crypto` 150/150 in its Node test-suite
+  run, which is a good basis for Proxio's SSRF-validated DNS lookups
+  and upstream HTTPS. This still needs an on-platform test (see
+  [Verify](#verify)).
+- **The cookie jar is in-memory and per-instance.** Wasmer instances
+  are stateless/ephemeral: they are spun up on demand and shut down
+  when idle. Proxio's server-side cookies therefore survive only
+  while an instance stays warm and is not rescaled. `app.yaml` pins a
+  single region to keep traffic on one set of instances, which
+  helps, but do not treat Wasmer as a session-persistent host. A
+  long-lived Node host (Render, Fly.io, VPS, Docker) is still the
+  best fit for logins and sessions.
+- **WebSockets are unproven on Wasmer.** The Wasmer gateway supports
+  WebSocket upgrades, and Proxio attaches its upgrade handler to the
+  HTTP server, but this has not been verified on Wasmer Edge. Test it
+  after deploying (see [Verify](#verify)); sites that rely on
+  proxied WebSockets may fail until this is confirmed.
+- **QuickJS is an interpreter, not a JIT.** HTML/CSS rewriting is
+  CPU-bound, so expect noticeably slower responses than native Node,
+  especially on cold starts. Functionally the same; just slower.
+
+In short: HTTP browsing, rewriting, downloads, and the download-as-zip
+feature should work; sessions and WebSockets are best-effort on
+Wasmer. Verify before relying on them.
+
+Sign-in note: Wasmer Edge IPs are datacenter IPs, and sites like
+Google commonly challenge sign-ins from them (CAPTCHA, "browser may
+not be secure"). Proxio forwards your real browser User-Agent and
+keeps cookies server-side per domain, which helps, but it cannot
+defeat those anti-abuse checks — see the Limitations section of the
+README.
+
+## Verify
+
+After the first deploy, check each of these before trusting the
+deployment:
+
+1. `https://<your-app>.wasmer.app/` loads the Proxio UI.
+2. `https://<your-app>.wasmer.app/api/health` returns `{"ok":true,...}`.
+3. Browse a friendly, proxy-friendly site (e.g. `https://example.com`)
+   through the proxy — the page renders through `/proxy`.
+4. Open a site that sets cookies and reload it: the login state should
+   persist while the instance stays warm, and may reset after idle
+   shutdown or rescaling (expected, see above).
+5. Try a WebSocket-backed site. If the proxied connection never opens,
+   that is the known unverified limitation, not a misconfiguration.
+
+Run the local test suite before merging: `npm test`.
+
+## Troubleshooting
+
+- **Deploy button / import not found** — use the **Deploy / Import
+  from GitHub** entry at <https://wasmer.io/new>, not "New App"
+  blank templates.
+- **The build shows the wrong files or no Node detection** — make
+  sure the production branch is `main` and that `main` actually
+  contains `package.json` and `app.yaml` (i.e. the PR was merged).
+- **Health check failing / deployment goes unhealthy** — hit
+  `/api/health` directly; a 5xx means the process crashed on start.
+  Check the build/deploy logs in the dashboard.
+- **Cookies or logins keep disappearing** — expected on ephemeral
+  instances. Keep the single-region pin, and prefer a long-lived
+  Node host if persistent sessions matter.
+- **Cold starts are slow** — expected with QuickJS + on-demand
+  provisioning. Subsequent requests are faster.
+
+## What is not Wasmer-specific
+
+`app.yaml` and this guide are the only Wasmer artifacts. The server,
+proxy, rewriter, and UI are unchanged, so local runs, Docker, and
+Vercel (`api/index.js`) keep working exactly as before.
