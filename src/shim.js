@@ -182,6 +182,26 @@ const SHIM = `
       if (window.HTMLLinkElement) overrideProp(window.HTMLLinkElement.prototype, 'href', prox);
     } catch (e) { dbg(e); }
 
+    // setAttribute bypass: webpack's script-tag chunk loader (and many
+    // game engines) set src/href via setAttribute, which never touches
+    // the IDL setters wrapped above — the load starts immediately, so
+    // the MutationObserver is too late. Proxy src/href/srcset here too.
+    try {
+      if (window.Element && Element.prototype.setAttribute) {
+        var origSetAttribute = Element.prototype.setAttribute;
+        Element.prototype.setAttribute = function (name, value) {
+          try {
+            if (typeof name === 'string' && typeof value === 'string') {
+              var lower = name.toLowerCase();
+              if (lower === 'src' || lower === 'href') value = prox(value);
+              else if (lower === 'srcset') value = proxSrcset(value);
+            }
+          } catch (e) { dbg(e); }
+          return origSetAttribute.call(this, name, value);
+        };
+      }
+    } catch (e) { dbg(e); }
+
     // fetch
     if (window.fetch) {
       var origFetch = window.fetch.bind(window);
