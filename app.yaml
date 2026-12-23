@@ -1,0 +1,40 @@
+# Proxio on Wasmer Edge.
+#
+# Before deploying, replace `owner` below with your Wasmer username
+# (the account you authenticate with `wasmer login`). See docs/WASMER.md.
+#
+# Wasmer Edge runs Node.js apps by running `npm start` (node server.js)
+# and forwarding HTTP traffic to the port from $PORT, which the platform
+# injects. No build step and no wasmer.toml are needed for Node apps.
+
+kind: wasmer.io/App.v0
+name: proxio
+owner: your-wasmer-username
+package: .
+
+# Pin a single region on purpose: Proxio keeps cookies in an in-memory
+# jar per process, so keeping traffic on one set of instances keeps
+# sessions alive far longer than spreading across regions. Change this
+# to any Wasmer region you prefer.
+locality:
+  regions:
+    - fr-roub1
+
+# Non-secret configuration only. Never put secrets here.
+# The platform sets PORT; HOST 0.0.0.0 is Proxio's default.
+# Set PROXIO_ACCESS_TOKEN in the Wasmer dashboard (app -> Environment
+# variables) if you want the proxy gated behind a shared secret.
+env:
+  NODE_ENV: production
+
+health_checks:
+  - http:
+      method: get
+      path: /api/health
+      interval: 30s
+      timeout: 10s
+      unhealthy_threshold: 3
+      healthy_threshold: 1
+      expected_status_codes:
+        - 200
+      expected_body_includes: '"ok":true'

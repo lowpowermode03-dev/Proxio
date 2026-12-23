@@ -7,10 +7,11 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "deploy:wasmer": "wasmer deploy --build-remote"
   },
   "engines": {
-    "node": "22.x"
+    "node": ">=22"
   },
   "keywords": ["proxy", "browser", "express", "web-proxy"],
   "license": "MIT",

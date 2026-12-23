@@ -124,6 +124,7 @@ public/app.js          Tabs, navigation, history, settings
 tests/proxy.test.js    Integration + unit tests
 api/index.js           Vercel serverless entry (best-effort, see below)
 Dockerfile             Container image
+app.yaml               Wasmer Edge app manifest (see docs/WASMER.md)
 ```
 
 ## Deployment
@@ -147,6 +148,13 @@ single instance, or front multiple instances with shared auth.
 for HTTP browsing, but serverless platforms time out long requests, do not
 support WebSocket upgrades, and reset the in-memory cookie jar — prefer a
 Node host for the full experience.
+
+**Wasmer Edge:** `app.yaml` + `npm run deploy:wasmer` (see
+`docs/WASMER.md`). Wasmer Edge runs Node 24 (beta, QuickJS), so HTTP
+browsing, rewriting, and downloads work, but the in-memory cookie jar
+is per-instance and WebSocket behavior must be verified after deploy —
+treat it as a supported-but-beta target, not a replacement for a
+long-lived Node host.
 
 ## Limitations
 
