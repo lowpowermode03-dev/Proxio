@@ -404,10 +404,16 @@ function contentTypeKind(contentType = '', urlPath = '') {
   if (ct === 'image/svg+xml') return 'svg';
   if (ct === 'text/javascript' || ct === 'application/javascript' || ct === 'application/x-javascript' ||
       ct === 'text/ecmascript' || ct === 'application/ecmascript' || ct === 'text/jscript' || ct === 'application/jscript') return 'js';
-  // Some CDNs/static hosts serve .js as application/octet-stream (or
-  // with no content-type at all). Such bundles still need import
-  // rewriting, or their lazy chunks resolve against the proxy URL.
-  if ((ct === '' || ct === 'application/octet-stream') && /\.(?:js|mjs|cjs)(?:[?#].*)?$/i.test(urlPath)) return 'js';
+  // Extension-first fallback: some CDNs/static hosts serve .js bundles
+  // as application/octet-stream, text/plain, or with no content-type
+  // at all. Such bundles still need import rewriting, or their lazy
+  // chunks resolve against the proxy URL instead of through /proxy.
+  // Only a known non-script type (media, documents, JSON, …) opts out.
+  if (/\.(?:js|mjs|cjs)(?:[?#].*)?$/i.test(urlPath)) {
+    const nonScript = /^(image|audio|video|font)\//.test(ct) ||
+      ['application/json', 'application/pdf', 'application/xml', 'text/xml', 'application/msword', 'application/vnd.ms-excel'].includes(ct);
+    if (!nonScript) return 'js';
+  }
   return null; // binary / other: stream through untouched
 }
 
@@ -420,6 +426,46 @@ function contentTypeKind(contentType = '', urlPath = '') {
  * Only relative / absolute-path / http(s) specifiers are rewritten;
  * bare specifiers (`three`, `react`) resolve via import maps.
  */
+// Skip over a string/template literal starting at index i, honouring
+// escapes and nested templates inside ${...}. Returns the index just
+// past the closing quote/backtick (or end of input if unterminated).
+function skipStringLiteral(s, i) {
+  const q = s[i];
+  let j = i + 1;
+  while (j < s.length) {
+    if (s[j] === '\\') j += 2;
+    else if (s[j] === q) return j + 1;
+    else j += 1;
+  }
+  return j;
+}
+function skipTemplateLiteral(s, i) {
+  let j = i + 1; // past the opening backtick
+  while (j < s.length) {
+    if (s[j] === '\\') { j += 2; continue; }
+    if (s[j] === '`') return j + 1;
+    if (s[j] === '$' && s[j + 1] === '{') { j = skipTemplateExpr(s, j + 2); continue; }
+    j += 1;
+  }
+  return j;
+}
+function skipTemplateExpr(s, j) {
+  // j is just after '${'. Returns the index just past the matching '}'.
+  let depth = 1;
+  while (j < s.length && depth > 0) {
+    const c = s[j];
+    if (c === '\\') { j += 2; continue; }
+    if (c === '`') { j = skipTemplateLiteral(s, j); continue; }
+    if (c === '"' || c === "'") { j = skipStringLiteral(s, j); continue; }
+    if (c === '/' && s[j + 1] === '/') { const k = s.indexOf('\n', j); j = k === -1 ? s.length : k; continue; }
+    if (c === '/' && s[j + 1] === '*') { const k = s.indexOf('*/', j + 2); j = k === -1 ? s.length : k + 2; continue; }
+    if (c === '{') depth += 1;
+    else if (c === '}') depth -= 1;
+    j += 1;
+  }
+  return j;
+}
+
 function rewriteJsImports(js, baseUrl, makeProxyUrl = proxyUrl) {
   const source = String(js);
   const isRelative = (spec) => /^(?:\.{1,2}\/|https?:\/\/|\/)/.test(spec);
@@ -495,16 +541,12 @@ function rewriteJsImports(js, baseUrl, makeProxyUrl = proxyUrl) {
       continue;
     }
     if (c === '`') {
-      // Template literal (including ${...} nesting): pass through whole.
-      let j = i + 1;
-      let depth = 0;
-      while (j < source.length) {
-        if (source[j] === '\\') j += 2;
-        else if (source[j] === '`' && depth === 0) { j += 1; break; }
-        else if (source[j] === '$' && source[j + 1] === '{') { depth += 1; j += 2; }
-        else if (source[j] === '}' && depth > 0) { depth -= 1; j += 1; }
-        else j += 1;
-      }
+      // Template literal: pass through whole, honouring nested
+      // templates inside ${...} — a naive depth counter swallows the
+      // rest of the file as one "template" on nested ${`...${}...`} and
+      // then misses every import() after it (the real bloxd.io
+      // bundle desynced this way).
+      let j = skipTemplateLiteral(source, i);
       emit(source.slice(i, j));
       i = j;
       flushWord();
@@ -512,7 +554,16 @@ function rewriteJsImports(js, baseUrl, makeProxyUrl = proxyUrl) {
       argPrev = 'str';
       continue;
     }
-    if (c === '/' && /^(?:$|\(|,|=|:|\[|!|&|\||\?|{|}|;|return|typeof|case|in|of|new|delete|void|yield|await|do|else|instanceof)$/.test(importArg !== null ? argPrev : prevSig)) {
+    // Regex vs. division: prevSig is only updated when a word is
+    // flushed, so while a word is still accumulating (e.g. the `1`
+    // in `iV = 1/0`) prevSig is stale (still `=`) and would wrongly
+    // flag division as a regex — the real bloxd.io bundle desynced
+    // here, swallowing ~680 chars of code as one "regex". A pending
+    // non-keyword word (identifier or number) therefore means
+    // division; a pending regex keyword (return/typeof/...) or an
+    // empty word with a regex-allowed prevSig means a regex literal.
+    const regexAllowedPrev = /^(?:$|\(|,|=|:|\[|!|&|\||\?|{|}|;|return|typeof|case|in|of|new|delete|void|yield|await|do|else|instanceof)$/.test(importArg !== null ? argPrev : prevSig);
+    if (c === '/' && (REGEX_KEYWORDS.has(word) || (word === '' && regexAllowedPrev))) {
       // Regex literal: pass through until the closing slash (outside []).
       let j = i + 1;
       let inClass = false;
