@@ -124,6 +124,13 @@ deployment:
    **101** and stay open. If they fail immediately, confirm the app
    is running as a persistent server (Proxy mode) and not behind a
    WCGI runner — see the WebSockets note above.
+   **On iPhone there is no DevTools**, so instead open
+   `https://<your-app>.wasmer.app/ws-test` and tap **Run proxy
+   test**: it opens a WebSocket through `/proxy-ws` to a public
+   echo server and prints the result on the page. **OPEN** +
+   **ECHO OK** means upgrades work; **ERROR during handshake** /
+   **TIMEOUT** means they don't. Use **Run direct control** to
+   confirm the echo server itself is reachable.
 
 Run the local test suite before merging: `npm test`.
 

@@ -36,6 +36,11 @@ function createApp() {
   app.get('/api/download/:id', proxyRateLimit, downloadJobStatus);
   app.get('/api/download/:id/file', proxyRateLimit, downloadJobFile);
 
+  // WebSocket self-test: opens a /proxy-ws connection to a public
+  // echo server and reports the result in the page. For mobile
+  // browsers (no DevTools) verifying upgrade support on the host.
+  app.get('/ws-test', (req, res) => res.sendFile(path.join(__dirname, 'public', 'ws-test.html')));
+
   // Static Proxio UI (public/). Index, styles, app.js, favicon.
   app.use(express.static(path.join(__dirname, 'public'), {
     maxAge: process.env.NODE_ENV === 'production' ? '1h' : 0,
