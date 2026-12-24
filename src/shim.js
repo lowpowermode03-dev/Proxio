@@ -67,6 +67,23 @@ const SHIM = `
         return '/proxy?u=' + b64url(abs.href) + (t ? '&t=' + encodeURIComponent(t) : '');
       } catch (e) { dbg(e); return u; }
     }
+    // CAPTCHA API scripts (Turnstile, reCAPTCHA) detect themselves by
+    // their real host in the script tag's src and refuse to initialise
+    // when it has been rewritten to /proxy?u=… — which blocks the
+    // site's verification (e.g. bloxd.io's join check). Load those
+    // scripts directly; everything else still goes through the proxy.
+    function isCaptchaScript(u) {
+      try {
+        var abs = new URL(u, PAGE);
+        if (abs.protocol !== 'https:') return false;
+        if (abs.hostname === 'challenges.cloudflare.com' && abs.pathname.indexOf('/turnstile/') === 0) return true;
+        if ((abs.hostname === 'www.google.com' || abs.hostname === 'www.recaptcha.net')
+            && /^\\/recaptcha\\/(api2|enterprise)\\//.test(abs.pathname)) return true;
+        if (abs.hostname === 'www.gstatic.com' && /^\\/recaptcha\\/(releases\\/|api\\.js)/.test(abs.pathname)) return true;
+        return false;
+      } catch (e) { return false; }
+    }
+    function proxScript(u) { return isCaptchaScript(u) ? u : prox(u); }
     function proxWs(u) {
       try {
         if (!u || typeof u !== 'string') return u;
@@ -178,7 +195,7 @@ const SHIM = `
       }
       if (window.HTMLMediaElement) overrideProp(window.HTMLMediaElement.prototype, 'src', prox);
       if (window.HTMLSourceElement) overrideProp(window.HTMLSourceElement.prototype, 'src', prox);
-      if (window.HTMLScriptElement) overrideProp(window.HTMLScriptElement.prototype, 'src', prox);
+      if (window.HTMLScriptElement) overrideProp(window.HTMLScriptElement.prototype, 'src', proxScript);
       if (window.HTMLLinkElement) overrideProp(window.HTMLLinkElement.prototype, 'href', prox);
     } catch (e) { dbg(e); }
 
@@ -193,7 +210,8 @@ const SHIM = `
           try {
             if (typeof name === 'string' && typeof value === 'string') {
               var lower = name.toLowerCase();
-              if (lower === 'src' || lower === 'href') value = prox(value);
+              if (lower === 'src') value = proxScript(value);
+              else if (lower === 'href') value = prox(value);
               else if (lower === 'srcset') value = proxSrcset(value);
             }
           } catch (e) { dbg(e); }

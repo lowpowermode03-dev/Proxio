@@ -379,6 +379,22 @@ describe('rewriter unit', () => {
     assert.match(out, /href="\/proxy\?u=/);
   });
 
+  it('leaves Turnstile / reCAPTCHA script URLs direct (they self-detect by host)', () => {
+    // CAPTCHA providers refuse to initialise when their API script's
+    // src has been rewritten to /proxy?u=… — which breaks site
+    // verification flows such as bloxd.io's join check. Only script
+    // srcs are exempted; everything else stays proxied.
+    const out = rewriteHtml(
+      '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoaded"></script>' +
+        '<script src="https://www.google.com/recaptcha/api2/api.js?render=explicit"></script>' +
+        '<script src="/app.js"></script>',
+      'https://bloxd.io/',
+    );
+    assert.ok(out.includes('<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoaded"></script>'), 'Turnstile script stays direct');
+    assert.ok(out.includes('<script src="https://www.google.com/recaptcha/api2/api.js?render=explicit"></script>'), 'reCAPTCHA script stays direct');
+    assert.match(out, /<script src="\/proxy\?u=/, 'normal script still proxied');
+  });
+
   it('leaves textarea / title raw text untouched', () => {
     const out = rewriteHtml(
       '<title>a href="https://example.com/t"</title><textarea><a href="https://example.com/inner">x</a></textarea><a href="https://example.com/real">y</a>',

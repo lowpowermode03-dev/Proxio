@@ -62,17 +62,43 @@ function rewriteSrcset(srcset, base, makeProxyUrl = proxyUrl) {
 const ATTR_NAMES = 'href|src|action|poster|data|cite|background|formaction|longdesc';
 
 /** Rewrite quoted / unquoted URL attributes in a markup fragment. */
+// CAPTCHA providers self-detect their API script by scanning the DOM
+// for a <script src> whose URL is their real host. Rewriting it to
+// /proxy?u=… makes Turnstile/reCAPTCHA refuse to initialise ("Could
+// not find … valid script tag"), which breaks site verification
+// flows (e.g. bloxd.io's join check). Leave those script URLs direct:
+// the widget then runs exactly as it would on the site itself. Only
+// `src` is exempted — other attributes on the same hosts stay proxied.
+function isCaptchaScriptUrl(ref, baseUrl) {
+  let resolved;
+  try { resolved = new URL(ref, baseUrl); } catch { return false; }
+  if (resolved.protocol !== 'https:') return false;
+  if (resolved.hostname === 'challenges.cloudflare.com' && resolved.pathname.startsWith('/turnstile/')) return true;
+  if ((resolved.hostname === 'www.google.com' || resolved.hostname === 'www.recaptcha.net')
+      && /^\/recaptcha\/(api2|enterprise)\//.test(resolved.pathname)) return true;
+  if (resolved.hostname === 'www.gstatic.com' && /^\/recaptcha\/(releases\/|api\.js)/.test(resolved.pathname)) return true;
+  return false;
+}
+
 function rewriteAttrRefs(text, baseUrl, makeProxyUrl) {
   let out = text;
   out = out.replace(
     new RegExp(`(\\b(?:${ATTR_NAMES})\\s*=\\s*)(["'])([^"']*)\\2`, 'gi'),
-    (m, prefix, q, ref) => `${prefix}${q}${rewriteRef(baseUrl, ref, makeProxyUrl)}${q}`,
+    (m, prefix, q, ref) => {
+      const attr = /^([a-z-]+)/i.exec(prefix)?.[1].toLowerCase();
+      if (attr === 'src' && isCaptchaScriptUrl(ref, baseUrl)) return `${prefix}${q}${ref}${q}`;
+      return `${prefix}${q}${rewriteRef(baseUrl, ref, makeProxyUrl)}${q}`;
+    },
   );
   // Unquoted URL attributes
   const bt = String.fromCharCode(96); // backtick, kept out of the template literal
   out = out.replace(
     new RegExp(`(\\b(?:${ATTR_NAMES})\\s*=\\s*)([^\\s"'${bt}]+)`, 'gi'),
-    (m, prefix, ref) => `${prefix}${rewriteRef(baseUrl, ref, makeProxyUrl)}`,
+    (m, prefix, ref) => {
+      const attr = /^([a-z-]+)/i.exec(prefix)?.[1].toLowerCase();
+      if (attr === 'src' && isCaptchaScriptUrl(ref, baseUrl)) return `${prefix}${ref}`;
+      return `${prefix}${rewriteRef(baseUrl, ref, makeProxyUrl)}`;
+    },
   );
   return out;
 }

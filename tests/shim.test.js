@@ -306,6 +306,21 @@ describe('shim runtime', () => {
     assert.equal(script.getAttribute('type'), 'module');
   });
 
+  it('loads Turnstile / reCAPTCHA scripts directly, not through the proxy', () => {
+    // The game injects these via script.src / setAttribute; proxying
+    // them breaks their host self-detection and the join check.
+    const { sandbox } = makeContext();
+    const script = new sandbox.HTMLScriptElement();
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoaded';
+    assert.equal(script.src, 'https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoaded');
+    script.setAttribute('src', 'https://www.google.com/recaptcha/api2/api.js?render=explicit');
+    assert.equal(script.getAttribute('src'), 'https://www.google.com/recaptcha/api2/api.js?render=explicit');
+    // Normal scripts still go through the proxy.
+    const other = new sandbox.HTMLScriptElement();
+    other.src = '/static/js/main.js';
+    assert.equal(decodeProxyUrl(other.src), 'https://example.com/static/js/main.js');
+  });
+
   it('module workers get a dynamic-import bootstrap', () => {
     const { sandbox, state } = makeContext();
     new sandbox.Worker('/mod.js', { type: 'module' });
