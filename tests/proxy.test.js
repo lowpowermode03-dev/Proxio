@@ -379,19 +379,19 @@ describe('rewriter unit', () => {
     assert.match(out, /href="\/proxy\?u=/);
   });
 
-  it('leaves Turnstile / reCAPTCHA script URLs direct (they self-detect by host)', () => {
-    // CAPTCHA providers refuse to initialise when their API script's
-    // src has been rewritten to /proxy?u=… — which breaks site
-    // verification flows such as bloxd.io's join check. Only script
-    // srcs are exempted; everything else stays proxied.
+  it('leaves CAPTCHA provider scripts and frames direct', () => {
     const out = rewriteHtml(
       '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoaded"></script>' +
+        '<iframe src="https://challenges.cloudflare.com/turnstile/v0/b/frame"></iframe>' +
         '<script src="https://www.google.com/recaptcha/api2/api.js?render=explicit"></script>' +
+        '<iframe src="https://www.google.com/recaptcha/api2/anchor"></iframe>' +
         '<script src="/app.js"></script>',
       'https://bloxd.io/',
     );
     assert.ok(out.includes('<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoaded"></script>'), 'Turnstile script stays direct');
+    assert.ok(out.includes('<iframe src="https://challenges.cloudflare.com/turnstile/v0/b/frame"></iframe>'), 'Turnstile frame stays direct');
     assert.ok(out.includes('<script src="https://www.google.com/recaptcha/api2/api.js?render=explicit"></script>'), 'reCAPTCHA script stays direct');
+    assert.ok(out.includes('<iframe src="https://www.google.com/recaptcha/api2/anchor"></iframe>'), 'reCAPTCHA frame stays direct');
     assert.match(out, /<script src="\/proxy\?u=/, 'normal script still proxied');
   });
 
