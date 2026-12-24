@@ -18,6 +18,11 @@ const { CookieJar } = require('./cookies');
 const { getRedisClient } = require('./redis');
 const { logError } = require('./logger');
 const { fromBase64Url, proxyUrl, contentTypeKind, rewriteBody, HtmlStreamRewriter } = require('./rewriter');
+const { isTrackerDomain, isExecutableDownload, isBlockedDomain } = require('./threats');
+
+// Protection counters, surfaced via GET /api/stats (privacy dashboard).
+const stats = { blockedTrackers: 0, blockedExecutables: 0, blockedDomains: 0 };
+function getStats() { return { ...stats }; }
 
 const jar = new CookieJar({
   store: config.cookieStore,
@@ -336,6 +341,32 @@ async function handleProxy(req, res) {
       allowPrivate: config.allowPrivate,
       selfOrigin,
     });
+
+    // Built-in protection, checked before any upstream request is made:
+    // operator blocklist, executable downloads, and ad/tracker
+    // subresources. Document navigations are never tracker-blocked.
+    if (isBlockedDomain(target.hostname, config.blockedDomains)) {
+      stats.blockedDomains += 1;
+      return errorPage(res, 403, 'Blocked by Proxio-X', `“${target.hostname}” is on this Proxio-X instance's blocklist.`, { isDocument });
+    }
+    if (config.blockExecutables && isExecutableDownload(target.href)) {
+      stats.blockedExecutables += 1;
+      return errorPage(
+        res,
+        403,
+        'Executable download blocked',
+        `Proxio-X blocked the download of ${target.pathname}. Executable files (.exe, .msi, .apk, …) are a common malware delivery path. If you trust this site, download the file from a browser instead.`,
+        { isDocument },
+      );
+    }
+    const isDocumentNav =
+      req.headers['sec-fetch-dest'] === 'document' ||
+      (req.method === 'GET' && String(req.headers.accept || '').includes('text/html') && !req.headers['sec-fetch-dest']);
+    if (config.adBlock && isTrackerDomain(target.hostname) && !isDocumentNav) {
+      stats.blockedTrackers += 1;
+      res.setHeader('x-proxio-x-blocked', 'tracker');
+      return res.status(204).end();
+    }
 
     const sessionId = getSessionId(req, res);
     await jar.ensureLoaded(sessionId); // rehydrate from Redis if needed
@@ -684,4 +715,4 @@ function attachWebSocket(server) {
   });
 }
 
-module.exports = { handleProxy, clearCookies, getSiteData, clearSiteData, attachWebSocket, jar, errorPage };
+module.exports = { handleProxy, clearCookies, getSiteData, clearSiteData, attachWebSocket, jar, errorPage, getStats };

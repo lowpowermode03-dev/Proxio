@@ -38,6 +38,10 @@
       <symbol id="i-bookmark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-6-4.2L6 21z"/></symbol>
       <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 2.5v5.5c0 4.5-3 8-7 9.5-4-1.5-7-5-7-9.5V5.5L12 3z"/><path d="m9 11.5 2.2 2.2L15.5 9.5"/></symbol>
+    <symbol id="i-puzzle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4H7a2 2 0 0 0-2 2v3a2 2 0 1 1 0 4v3a2 2 0 0 0 2 2h3a2 2 0 1 0 4 0h3a2 2 0 0 0 2-2v-3a2 2 0 1 1 0-4V6a2 2 0 0 0-2-2h-3a2 2 0 1 0-4 0Z"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5Z"/><path d="M19 15H6a2 2 0 0 0-2 2"/></symbol>
+    <symbol id="i-cmd" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m7 7-4 5 4 5M17 7l4 5-4 5M13 5l-2 14"/></symbol>
       <symbol id="i-pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></symbol>
       <symbol id="i-chev" viewBox="0 0 24 24" fill="currentColor"><path d="M7 10l5 5 5-5z"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m6 11 6 6 6-6"/><path d="M4 21h16"/></symbol>
@@ -64,23 +68,19 @@
       <div class="nav-btns" role="toolbar" aria-label="Navigation">
         <button id="btnBack" class="icon-btn" title="Back (Alt+←)" aria-label="Back"><svg class="ic"><use href="#i-back"/></svg></button>
         <button id="btnForward" class="icon-btn" title="Forward (Alt+→)" aria-label="Forward"><svg class="ic"><use href="#i-forward"/></svg></button>
-        <button id="btnHome" class="icon-btn" title="Home (Alt+H)" aria-label="Home"><svg class="ic"><use href="#i-home"/></svg></button>
         <button id="btnReload" class="icon-btn" title="Reload (Ctrl+R)" aria-label="Reload"><svg class="ic"><use href="#i-reload"/></svg></button>
       </div>
 
       <form id="addressForm" autocomplete="off">
         <label class="box" id="addressWrap">
           <span id="addrIcon"><svg class="ic"><use href="#i-search"/></svg></span>
+          <span id="shieldBadge" class="shield hidden" title="Site risk"><svg class="ic"><use href="#i-shield"/></svg></span>
           <input id="addressBar" type="text" placeholder="Search or enter a web address" spellcheck="false" aria-label="Search or enter a web address">
           <button type="button" id="btnClearAddress" class="addr-clear hidden" title="Clear" aria-label="Clear"><svg class="ic"><use href="#i-x"/></svg></button>
         </label>
       </form>
 
       <div class="toolbar-actions">
-        <button id="btnStar" class="icon-btn" title="Bookmark this page (Ctrl+D)" aria-label="Bookmark this page"><svg class="ic"><use href="#i-star"/></svg></button>
-        <button id="btnHistory" class="icon-btn" title="History" aria-label="History"><svg class="ic"><use href="#i-clock"/></svg></button>
-        <button id="btnPrivate" class="icon-btn" title="Private browsing (Ctrl+Shift+N)" aria-label="Private browsing"><svg class="ic"><use href="#i-eye-off"/></svg></button>
-        <button id="btnGame" class="icon-btn" title="Game mode — relay all keys to the website (Ctrl+Shift+G)" aria-label="Game mode" aria-pressed="false"><svg class="ic"><use href="#i-game"/></svg></button>
         <button id="btnMenu" class="icon-btn" title="Menu" aria-haspopup="menu" aria-expanded="false" aria-label="Menu"><svg class="ic"><use href="#i-dots"/></svg></button>
       </div>
 
@@ -88,7 +88,10 @@
         <button data-menu="new-tab" role="menuitem"><svg class="ic"><use href="#i-plus"/></svg><span>New tab</span><kbd>Ctrl+T</kbd></button>
         <button data-menu="private-tab" role="menuitem"><svg class="ic"><use href="#i-eye-off"/></svg><span>New private tab</span><kbd>Ctrl+Shift+N</kbd></button>
         <button data-menu="game-mode" role="menuitem"><svg class="ic"><use href="#i-game"/></svg><span>Game mode</span><kbd>Ctrl+Shift+G</kbd></button>
+        <button data-menu="reader" role="menuitem"><svg class="ic"><use href="#i-book"/></svg><span>Reader view</span></button>
         <button data-menu="bookmark" role="menuitem"><svg class="ic"><use href="#i-bookmark"/></svg><span>Bookmark this page</span><kbd>Ctrl+D</kbd></button>
+        <button data-menu="bookmarks-export" role="menuitem"><svg class="ic"><use href="#i-download"/></svg><span>Export bookmarks</span></button>
+        <button data-menu="bookmarks-import" role="menuitem"><svg class="ic"><use href="#i-up"/></svg><span>Import bookmarks</span></button>
         <button data-menu="pin" role="menuitem"><svg class="ic"><use href="#i-pin"/></svg><span>Pin tab</span><kbd>Ctrl+Shift+P</kbd></button>
         <button data-menu="fullscreen" role="menuitem"><svg class="ic"><use href="#i-full"/></svg><span>Fullscreen</span><kbd>F11</kbd></button>
         <button data-menu="zoom-in" role="menuitem"><svg class="ic"><use href="#i-search"/></svg><span>Zoom in</span><kbd>Ctrl +</kbd></button>
@@ -96,6 +99,8 @@
         <button data-menu="zoom-reset" role="menuitem"><svg class="ic"><use href="#i-search"/></svg><span>Reset zoom</span><kbd>Ctrl+0</kbd></button>
         <button data-menu="download" role="menuitem"><svg class="ic"><use href="#i-download"/></svg><span>Download page as .zip</span><kbd>Ctrl+S</kbd></button>
         <hr>
+        <button data-menu="extensions" role="menuitem"><svg class="ic"><use href="#i-puzzle"/></svg><span>Extensions</span></button>
+        <button data-menu="palette" role="menuitem"><svg class="ic"><use href="#i-cmd"/></svg><span>Command palette</span><kbd>Ctrl+K</kbd></button>
         <button data-menu="history" role="menuitem"><svg class="ic"><use href="#i-clock"/></svg><span>History</span></button>
         <button data-menu="settings" role="menuitem"><svg class="ic"><use href="#i-gear"/></svg><span>Settings</span></button>
         <hr>
@@ -183,6 +188,24 @@
       <option value="yandex">Yandex</option>
       <option value="ecosia">Ecosia</option>
     </select>
+    <h3>Safety &amp; privacy</h3>
+    <label class="check-row"><input type="checkbox" id="setHttpsOnly" checked> Always use HTTPS</label>
+    <label class="check-row"><input type="checkbox" id="setVirusProtection" checked> Virus protection (warn on risky sites)</label>
+    <label class="check-row"><input type="checkbox" id="setBlockPopups" checked> Block pop-ups</label>
+    <p class="hint" id="protectionStatus">Ad &amp; tracker blocking and executable-download blocking are on (server-side). Trackers blocked: <b id="statTrackers">0</b> · Executables blocked: <b id="statExecs">0</b></p>
+    <div class="blocklist">
+      <label class="blocklist-label" for="blocklistInput">Blocked sites</label>
+      <div class="blocklist-row">
+        <input id="blocklistInput" type="text" placeholder="example.com" spellcheck="false" autocomplete="off">
+        <button class="btn small" id="btnAddBlocklist" type="button">Add</button>
+      </div>
+      <ul id="blocklistList" class="blocklist-list"></ul>
+    </div>
+    <h3>Privacy dashboard</h3>
+    <p class="hint" id="privacyStats">History: — · Bookmarks: — · Tabs: —</p>
+    <h3>Extensions</h3>
+    <div class="btn-row"><button class="btn" id="btnOpenExtensions" type="button">Manage extensions</button></div>
+    <p class="hint" id="extCount">0 extensions installed</p>
     <h3>Privacy &amp; data</h3>
     <label class="check-row"><input type="checkbox" id="setHistory"> Save browsing history</label>
     <label class="check-row"><input type="checkbox" id="setRememberTabs"> Restore open tabs on start</label>
@@ -191,6 +214,9 @@
       <button class="btn" id="btnClearHistory">Clear history</button>
       <button class="btn danger" id="btnClearAll">Clear everything</button>
     </div>
+    <h3>Features</h3>
+    <p class="hint">24 features, built in.</p>
+    <div id="featureList" class="feature-list"></div>
     <p class="hint">Proxio-X 1.0.0 — “Your Web. Your Freedom.”<br>Pages are fetched and rewritten by the Proxio-X server. Sites with strict anti-bot checks, passkeys, DRM video, or service workers may not work reliably.</p>
   </div>
 
@@ -203,8 +229,49 @@
         <button class="icon-btn" data-close-history aria-label="Close history"><svg class="ic"><use href="#i-x"/></svg></button>
       </div>
     </div>
-    <div class="drawer-body"><div id="historyList"></div></div>
+    <div class="drawer-body">
+      <input id="historySearch" type="text" placeholder="Search history…" autocomplete="off" aria-label="Search history">
+      <div id="historyList"></div>
+    </div>
   </div>
+
+  <!-- Extensions manager -->
+  <div id="extPanel" class="drawer" role="dialog" aria-label="Extensions" hidden>
+    <div class="drawer-head">
+      <h2>Extensions</h2>
+      <div class="drawer-head-actions">
+        <button class="btn small" id="btnExtExport" type="button">Export</button>
+        <button class="btn small" id="btnExtImport" type="button">Import</button>
+        <button class="icon-btn" data-close-extensions aria-label="Close extensions"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+    </div>
+    <div class="drawer-body">
+      <div id="extInstalled"></div>
+      <h3 class="ext-h">Gallery</h3>
+      <div id="extGallery"></div>
+      <h3 class="ext-h">Add your own</h3>
+      <form id="extForm">
+        <label>Name<input id="extName" required maxlength="32" autocomplete="off"></label>
+        <label>Type
+          <select id="extType">
+            <option value="css">CSS theme (applies to this browser)</option>
+            <option value="rewrite">URL rewrite (strip tracking parameters)</option>
+            <option value="block">Block sites</option>
+          </select>
+        </label>
+        <label>Payload<textarea id="extPayload" rows="5" spellcheck="false" placeholder="CSS, or one rule per line: pattern ==> replacement, or one domain per line"></textarea></label>
+        <div class="row"><button class="primary" type="submit">Install</button></div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Command palette (Ctrl+K) -->
+  <div id="palette" class="palette" role="dialog" aria-label="Command palette" hidden>
+    <input id="paletteInput" type="text" placeholder="Type a command or search tabs, bookmarks, history…" autocomplete="off" spellcheck="false">
+    <ul id="paletteList"></ul>
+  </div>
+  <input type="file" id="bookmarkImport" accept=".html,text/html" hidden>
+  <input type="file" id="extImportFile" accept=".json,application/json" hidden>
 
   <!-- Add / edit shortcut dialog -->
   <dialog id="shortcutDialog">

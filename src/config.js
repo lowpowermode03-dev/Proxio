@@ -50,6 +50,11 @@ function strEnv(name, fallback = '') {
   const v = pickEnv(name);
   return v === undefined || v === '' ? fallback : v;
 }
+/** Comma-separated list env var → array of trimmed, non-empty entries. */
+function listEnv(name) {
+  const raw = pickEnv(name);
+  return raw ? raw.split(',').map((s) => s.trim()).filter(Boolean) : [];
+}
 
 const config = {
   port: intEnv('PORT', 3000),
@@ -83,6 +88,13 @@ const config = {
   privacyHeaders: boolEnv('PROXIO_X_PRIVACY_HEADERS', true),
   allowPrivate: boolEnv('PROXIO_X_ALLOW_PRIVATE', false),
   userAgentOverride: strEnv('PROXIO_X_USER_AGENT'),
+  // Built-in protection: drop subresource requests to known
+  // ad/analytics/fingerprinting hosts (documents are never blocked),
+  // refuse executable/installer downloads, and honour an operator
+  // blocklist. All on by default.
+  adBlock: boolEnv('PROXIO_X_ADBLOCK', true),
+  blockExecutables: boolEnv('PROXIO_X_BLOCK_EXECUTABLES', true),
+  blockedDomains: listEnv('PROXIO_X_BLOCKED_DOMAINS').map((d) => d.toLowerCase()),
   // Cross-Origin Isolation: when enabled, proxied documents are sent
   // with COOP: same-origin and COEP: require-corp, and every proxied
   // subresource gets Cross-Origin-Resource-Policy: cross-origin, so

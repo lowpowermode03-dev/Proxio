@@ -372,11 +372,28 @@ const SHIM = `
     if (window.Worker) { var OrigWorker = window.Worker; window.Worker = wrapWorker(OrigWorker); }
     if (window.SharedWorker) { var OrigSharedWorker = window.SharedWorker; window.SharedWorker = wrapWorker(OrigSharedWorker); }
 
-    // window.open
+    // window.open — proxied, and blocked when the user enabled pop-up
+    // blocking and the call is not part of a recent user gesture
+    // (click / key). The setting lives in the shell's localStorage,
+    // which proxied pages share because they are same-origin.
+    var lastGesture = 0;
+    try {
+      ['pointerdown', 'keydown'].forEach(function (t) {
+        document.addEventListener(t, function () { lastGesture = Date.now(); }, true);
+      });
+    } catch (e) { dbg(e); }
     if (window.open) {
       var origOpenWin = window.open.bind(window);
       window.open = function () {
-        try { if (typeof arguments[0] === 'string') arguments[0] = prox(arguments[0]); } catch (e) { dbg(e); }
+        try {
+          var blocked = false;
+          try {
+            var parsed = JSON.parse(localStorage.getItem('proxio-x.settings') || '{}');
+            blocked = parsed.blockPopups !== false && Date.now() - lastGesture > 600;
+          } catch (x) {}
+          if (blocked) return null;
+          if (typeof arguments[0] === 'string') arguments[0] = prox(arguments[0]);
+        } catch (e) { dbg(e); }
         return origOpenWin.apply(null, arguments);
       };
     }
