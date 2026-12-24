@@ -42,6 +42,15 @@ backend, with cookies, sessions, and redirects handled server-side.
   security headers or bypass site protections.
 - Defaults: 15s upstream timeout, 5 MB rewrite cap, 1 GB JS rewrite cap,
   10 MB request-body cap. Config via environment variables (`PROXIO_X_*`).
+- Egress rotation (optional): `PROXIO_X_UPSTREAM_PROXIES` takes a
+  comma-separated list of `http://`, `https://` (CONNECT tunnels) or
+  `socks5://` (no-auth handshake, no extra dependency) proxy URLs.
+  Requests round-robin through them (HTTP and `/proxy-ws` alike) with
+  failover to the next proxy on pre-response socket errors, so sites
+  see rotating IPs instead of one flagged datacenter address. The
+  target is still SSRF-validated locally, but the upstream proxy
+  resolves DNS itself, making that check best-effort when chaining.
+  `PROXIO_X_USER_AGENTS` is an opt-in round-robin User-Agent pool.
 
 ## Frontend (compact, monochrome, no gimmicks)
 

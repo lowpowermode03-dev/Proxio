@@ -116,9 +116,43 @@ Copy `.env.example` to `.env` (real environment variables take precedence):
 | `PROXIO_X_REDIS_URL` | _(empty)_ | Shared Redis for rate limiting / cookie jar (`redis://` or `rediss://`) |
 | `PROXIO_X_ACCESS_TOKEN` | _(empty)_ | Optional shared token (`?t=…` once) |
 | `PROXIO_X_ALLOW_PRIVATE` | `false` | **Local testing only** — disables SSRF IP blocking |
+| `PROXIO_X_UPSTREAM_PROXIES` | _(empty)_ | Comma-separated egress proxies (`http://`, `https://`, `socks5://`, credentials allowed) — round-robin per request, see below |
+| `PROXIO_X_USER_AGENTS` | _(empty)_ | Comma-separated User-Agent pool, rotated round-robin (off by default) |
+| `PROXIO_X_USER_AGENT` | _(empty)_ | Single fixed User-Agent (wins over the pool) |
 
 Invalid values (e.g. `PROXIO_X_TIMEOUT_MS=abc`) fall back to the default and
 print a warning at boot instead of failing silently.
+
+### Rotating egress IPs
+
+By default every proxied request leaves from your server's own IP, so
+sites see one fixed datacenter address — exactly what proxy/bot
+detection flags. Proxio-X cannot change its host's IP, but it can
+chain through other proxies. Set `PROXIO_X_UPSTREAM_PROXIES` to a
+comma-separated list of proxy URLs and each request (HTTP and
+WebSocket upgrades alike) goes through the next proxy in the list:
+
+```
+PROXIO_X_UPSTREAM_PROXIES=http://user:pass@proxy1.example:8080,socks5://proxy2.example:1080,https://proxy3.example:8443
+```
+
+- `http://` / `https://` proxies are used as CONNECT tunnels; `socks5://`
+  proxies get a no-auth handshake (the hostname is always sent to the
+  proxy, so remote DNS is inherent).
+- Rotation is round-robin per request. If a proxy drops the connection
+  before a response, the request retries on the next proxy (GET/HEAD
+  only).
+- The target URL is still SSRF-validated locally first, but the
+  upstream proxy performs its own DNS resolution, so that check becomes
+  best-effort when chaining.
+- Use proxies you are authorised to use (e.g. a residential/datacenter
+  pool from a provider). Free public proxy lists are unreliable and
+  often compromised. Tor would work as an exit source, but it needs a
+  Tor daemon on the host — Wasmer/Vercel-style hosts don't run one.
+
+`PROXIO_X_USER_AGENTS` rotates a User-Agent pool the same way (opt-in,
+off by default — rotating UAs while session cookies persist can make
+bot scores worse on some sites).
 
 ## How it works
 

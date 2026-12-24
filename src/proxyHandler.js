@@ -33,6 +33,149 @@ setInterval(() => jar.prune(), 60_000).unref?.();
 const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 64, keepAliveTimeout: 5000 });
 const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 64, keepAliveTimeout: 5000 });
 
+// ── Upstream proxy (egress rotation) ───────────────────────────────────
+// When config.upstreamProxies is set, proxied traffic leaves through
+// those proxies instead of the server's own IP, round-robin per
+// request, so sites see a rotating egress IP instead of one flagged
+// datacenter address. http/https proxies are used as CONNECT tunnels;
+// socks5 proxies get a minimal no-auth handshake implemented here
+// (no extra dependency). The target is still SSRF-validated locally
+// before chaining; the upstream proxy does its own resolution.
+let proxyRotationIndex = 0;
+function nextProxies() {
+  const list = config.upstreamProxies;
+  if (!list.length) return [null, null]; // direct, with the historical one retry
+  const start = proxyRotationIndex % list.length;
+  proxyRotationIndex += 1;
+  return Array.from({ length: list.length }, (_, i) => list[(start + i) % list.length]);
+}
+
+function tunnelViaHttpProxy(proxy, targetHost, targetPort) {
+  return new Promise((resolve, reject) => {
+    const proxyPort = Number(proxy.port || (proxy.protocol === 'https:' ? 443 : 80));
+    const sock = proxy.protocol === 'https:'
+      ? tls.connect({ host: proxy.hostname, port: proxyPort, servername: proxy.hostname })
+      : net.connect({ host: proxy.hostname, port: proxyPort });
+    let settled = false;
+    const fail = (err) => { if (settled) return; settled = true; sock.destroy(); reject(err); };
+    const onClose = () => fail(new Error('Upstream proxy closed the connection before completing the CONNECT.'));
+    sock.once('error', fail);
+    // A proxy that drops the connection without an error event must
+    // still fail the tunnel instead of hanging the request forever.
+    sock.once('close', onClose);
+    const sendConnect = () => {
+      const lines = [`CONNECT ${targetHost}:${targetPort} HTTP/1.1`, `Host: ${targetHost}:${targetPort}`, 'Proxy-Connection: Keep-Alive'];
+      if (proxy.username) {
+        const creds = Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password || '')}`).toString('base64');
+        lines.push(`Proxy-Authorization: Basic ${creds}`);
+      }
+      lines.push('', '');
+      sock.write(lines.join('\r\n'));
+    };
+    if (proxy.protocol === 'https:') sock.once('secureConnect', sendConnect);
+    else sock.once('connect', sendConnect);
+    let buf = Buffer.alloc(0);
+    const onData = (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      const idx = buf.indexOf('\r\n\r\n');
+      if (idx === -1) {
+        if (buf.length > 65536) fail(new Error('Upstream proxy sent an oversized CONNECT response.'));
+        return;
+      }
+      const head = buf.subarray(0, idx).toString('latin1');
+      if (!/^HTTP\/1\.[01] 200/.test(head)) return fail(new Error(`Upstream proxy refused the tunnel (${head.split('\r\n')[0]}).`));
+      const leftover = buf.subarray(idx + 4);
+      settled = true;
+      sock.removeListener('data', onData);
+      sock.removeListener('error', fail);
+      sock.removeListener('close', onClose);
+      if (leftover.length) sock.unshift(leftover); // first tunneled bytes
+      resolve(sock);
+    };
+    sock.on('data', onData);
+  });
+}
+
+function socks5Connect(proxy, targetHost, targetPort) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(Number(proxy.port || 1080), proxy.hostname);
+    let settled = false;
+    const fail = (err) => { if (settled) return; settled = true; sock.destroy(); reject(err); };
+    const onClose = () => fail(new Error('SOCKS5 proxy closed the connection during the handshake.'));
+    sock.once('error', fail);
+    sock.once('close', onClose);
+    sock.write(Buffer.from([5, 1, 0])); // VER=5, one method: no auth
+    let stage = 0;
+    let buf = Buffer.alloc(0);
+    const onData = (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (stage === 0) {
+        if (buf.length < 2) return;
+        if (buf[0] !== 5 || buf[1] !== 0) return fail(new Error('SOCKS5 proxy rejected the no-auth method.'));
+        stage = 1;
+        const portBuf = Buffer.alloc(2);
+        portBuf.writeUInt16BE(targetPort, 0);
+        const fam = net.isIP(targetHost);
+        let addr;
+        if (fam === 4) addr = Buffer.from(targetHost.split('.').map(Number));
+        else if (fam === 6) addr = Buffer.from(targetHost.split(':').flatMap((h) => [parseInt(h, 16) >> 8, parseInt(h, 16) & 255]));
+        else addr = Buffer.concat([Buffer.from([targetHost.length]), Buffer.from(targetHost, 'ascii')]);
+        const atyp = fam === 4 ? 1 : fam === 6 ? 4 : 3;
+        sock.write(Buffer.concat([Buffer.from([5, 1, 0, atyp]), addr, portBuf])); // CONNECT
+        return;
+      }
+      if (buf.length < 4) return;
+      if (buf[1] !== 0) return fail(new Error(`SOCKS5 proxy refused the connection (reply code ${buf[1]}).`));
+      const headerLen = 4 + (buf[3] === 1 ? 4 : buf[3] === 4 ? 16 : buf[4]) + 2;
+      if (buf.length < headerLen) return;
+      settled = true;
+      sock.removeListener('data', onData);
+      sock.removeListener('error', fail);
+      sock.removeListener('close', onClose);
+      if (buf.length > headerLen) sock.unshift(buf.subarray(headerLen));
+      resolve(sock);
+    };
+    sock.on('data', onData);
+  });
+}
+
+/** Open a plain (target.secure=false) or TLS-wrapped socket to a target via an upstream proxy. */
+async function connectThroughProxy(proxy, target) {
+  const base = proxy.protocol === 'socks5:'
+    ? await socks5Connect(proxy, target.hostname, target.port)
+    : await tunnelViaHttpProxy(proxy, target.hostname, target.port);
+  if (!target.secure) return base;
+  return new Promise((resolve, reject) => {
+    const tlsSock = tls.connect({ socket: base, servername: target.hostname });
+    tlsSock.once('secureConnect', () => resolve(tlsSock));
+    tlsSock.once('error', reject);
+  });
+}
+
+const proxyAgentCache = new Map();
+function getProxyAgent(proxy, lib) {
+  const key = `${proxy.href}|${lib === https ? 'https' : 'http'}`;
+  let agent = proxyAgentCache.get(key);
+  if (!agent) {
+    agent = new (lib === https ? https.Agent : http.Agent)({
+      keepAlive: true,
+      maxSockets: 64,
+      keepAliveTimeout: 5000,
+    });
+    // The Agent constructor overwrites a createConnection passed via
+    // options with its default, so it must be assigned afterwards.
+    agent.createConnection = (options, callback) => {
+      connectThroughProxy(proxy, {
+        hostname: options.host,
+        port: Number(options.port || (options.secureEndpoint ? 443 : 80)),
+        secure: Boolean(options.secureEndpoint),
+      }).then((socket) => callback(null, socket), callback);
+    };
+    proxyAgentCache.set(key, agent);
+  }
+  return agent;
+}
+
 const HOP_BY_HOP = new Set([
   'connection',
   'keep-alive',
@@ -123,6 +266,7 @@ function shouldForceEnglish(req) {
   return config.forceEnglish;
 }
 
+let uaRotationIndex = 0;
 function buildUpstreamHeaders(req, target, selfOrigin) {
   const headers = {};
   for (const [key, value] of Object.entries(req.headers)) {
@@ -151,6 +295,11 @@ function buildUpstreamHeaders(req, target, selfOrigin) {
   // reliably. Simpler and safer than re-encoding gzip/br on the way back.
   headers['accept-encoding'] = 'identity';
   if (config.userAgentOverride) headers['user-agent'] = config.userAgentOverride;
+  else if (config.userAgents.length) {
+    // Round-robin UA pool (opt-in): another fingerprint knob alongside
+    // egress rotation. Off by default — see config.js.
+    headers['user-agent'] = config.userAgents[uaRotationIndex++ % config.userAgents.length];
+  }
   // Global Privacy Control + Do Not Track: signal non-consent to
   // tracking upstream. Set (not merged) so a browser that sends neither
   // still sends the opt-out.
@@ -239,7 +388,7 @@ button:hover{filter:brightness(1.1)}
 }
 
 function fetchUpstream({ method, target, headers, body }) {
-  const attempt = () =>
+  const attempt = (proxy) =>
     new Promise((resolve, reject) => {
       const lib = target.protocol === 'https:' ? https : http;
       let responded = false;
@@ -251,8 +400,10 @@ function fetchUpstream({ method, target, headers, body }) {
           path: target.pathname + target.search,
           method,
           headers,
-          agent: lib === https ? httpsAgent : httpAgent,
-          lookup: validatedLookup,
+          // Proxied connections are opened by createConnection (CONNECT /
+          // SOCKS5 tunnel), so Node never resolves the target itself.
+          agent: proxy ? getProxyAgent(proxy, lib) : lib === https ? httpsAgent : httpAgent,
+          lookup: proxy ? undefined : validatedLookup,
           timeout: config.timeoutMs,
         },
         (upstream) => {
@@ -270,26 +421,31 @@ function fetchUpstream({ method, target, headers, body }) {
       req.end();
     });
 
-  // With keep-alive, a pooled socket can be half-closed server-side.
-  // Retry idempotent requests once on socket-level errors before any
-  // response bytes arrive; everything else fails fast as before.
-  return attempt().catch((err) => {
-    const retryable =
-      (method === 'GET' || method === 'HEAD') &&
-      err &&
-      !err.status &&
-      ['ECONNRESET', 'EPIPE', 'ECONNABORTED'].includes(err.code);
-    if (!retryable) {
-      throw err instanceof ProxyError
-        ? err
-        : new ProxyError(`Could not reach ${target.host}: ${err.message}`, 502);
+  // Candidates are the configured upstream proxies in round-robin
+  // order (each tried once), or [direct, direct] when no proxies are
+  // configured — the historical single retry for half-closed pooled
+  // sockets. Idempotent requests move to the next candidate on
+  // socket-level errors; anything else fails fast as before.
+  // Any pre-response failure on an idempotent request is worth one
+  // more attempt: a dead pooled socket, a dropped upstream-proxy
+  // tunnel, a transient DNS error — all surface as non-ProxyError
+  // rejections before any bytes arrive. (Previously only socket
+  // codes retried, which left a dropped proxy tunnel unrecoverable.)
+  const isRetryable = (err) => (method === 'GET' || method === 'HEAD') && err && !err.status;
+  const wrap = (err) =>
+    err instanceof ProxyError ? err : new ProxyError(`Could not reach ${target.host}: ${err.message}`, 502);
+  return (async () => {
+    let lastErr;
+    for (const proxy of nextProxies()) {
+      try {
+        return await attempt(proxy);
+      } catch (err) {
+        lastErr = err;
+        if (!isRetryable(err)) throw wrap(err);
+      }
     }
-    return attempt().catch((second) => {
-      throw second instanceof ProxyError
-        ? second
-        : new ProxyError(`Could not reach ${target.host}: ${second.message}`, 502);
-    });
-  });
+    throw wrap(lastErr);
+  })();
 }
 
 /** Stream an HTML document through HtmlStreamRewriter (see rewriter.js). */
@@ -632,9 +788,19 @@ function attachWebSocket(server) {
         return;
       }
       const isSecure = wsUrl.protocol === 'wss:';
-      const upstreamSocket = isSecure
-        ? tls.connect({ host: wsUrl.hostname, port: Number(wsUrl.port || 443), servername: wsUrl.hostname, lookup: validatedLookup })
-        : net.connect({ host: wsUrl.hostname, port: Number(wsUrl.port || 80), lookup: validatedLookup });
+      // With upstream proxies configured, the upgrade goes through the
+      // same egress rotation as HTTP; connectThroughProxy returns a
+      // socket that is already tunneled (and TLS-wrapped for wss:).
+      const proxied = config.upstreamProxies.length > 0;
+      const upstreamSocket = proxied
+        ? await connectThroughProxy(nextProxies()[0], {
+            hostname: wsUrl.hostname,
+            port: Number(wsUrl.port || (isSecure ? 443 : 80)),
+            secure: isSecure,
+          })
+        : isSecure
+          ? tls.connect({ host: wsUrl.hostname, port: Number(wsUrl.port || 443), servername: wsUrl.hostname, lookup: validatedLookup })
+          : net.connect({ host: wsUrl.hostname, port: Number(wsUrl.port || 80), lookup: validatedLookup });
       // Fail fast if the upstream never completes the handshake; the
       // timeout is cleared once the handshake is sent so long-lived
       // connections are not cut off.
@@ -667,11 +833,16 @@ function attachWebSocket(server) {
           lines.push('Sec-GPC: 1');
           lines.push('DNT: 1');
         }
+        // 'connection' was filtered out above; re-add the upgrade
+        // markers — without them the upstream treats this as a plain
+        // HTTP request instead of a WebSocket upgrade.
+        lines.push('Connection: Upgrade', `Upgrade: ${req.headers.upgrade || 'websocket'}`);
         if (wsCookie) lines.push(`Cookie: ${wsCookie}`);
         upstreamSocket.write(lines.join('\r\n') + '\r\n\r\n');
         if (head?.length) upstreamSocket.write(head);
       };
-      if (isSecure) upstreamSocket.on('secureConnect', forwardHandshake);
+      if (proxied) forwardHandshake(); // tunnel + TLS already established
+      else if (isSecure) upstreamSocket.on('secureConnect', forwardHandshake);
       else upstreamSocket.on('connect', forwardHandshake);
       upstreamSocket.on('error', () => socket.destroy());
       socket.on('error', () => upstreamSocket.destroy());
@@ -684,4 +855,4 @@ function attachWebSocket(server) {
   });
 }
 
-module.exports = { handleProxy, clearCookies, getSiteData, clearSiteData, attachWebSocket, jar, errorPage };
+module.exports = { handleProxy, clearCookies, getSiteData, clearSiteData, attachWebSocket, jar, errorPage, connectThroughProxy, tunnelViaHttpProxy, socks5Connect, nextProxies };
