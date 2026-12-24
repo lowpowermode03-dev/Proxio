@@ -1,0 +1,10 @@
+name = "proxio-x-keepalive"
+main = "keep-alive.js"
+compatibility_date = "2024-12-01"
+
+[vars]
+# Replace with your Render service's health endpoint.
+HEALTH_URL = "https://proxio-x.onrender.com/api/health"
+
+[triggers]
+crons = ["*/10 * * * *"]
