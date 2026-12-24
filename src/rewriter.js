@@ -494,6 +494,16 @@ function skipTemplateExpr(s, j) {
 
 function rewriteJsImports(js, baseUrl, makeProxyUrl = proxyUrl) {
   const source = String(js);
+  // Char-class lookup tables for the per-character hot loop: regex
+  // .test() calls on every byte of a multi-MB bundle were the
+  // dominant cost. Codes >= 256 fall back to the regexes (JS source
+  // is almost entirely ASCII, so the fallback is nearly never hit).
+  const WORD_CODES = new Uint8Array(256);
+  for (const ch of 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$') WORD_CODES[ch.charCodeAt(0)] = 1;
+  const SPACE_CODES = new Uint8Array(256);
+  for (const ch of '\t\n\v\f\r \u00a0') SPACE_CODES[ch.charCodeAt(0)] = 1;
+  const isWordChar = (c) => { const code = c.charCodeAt(0); return code < 256 ? WORD_CODES[code] === 1 : /[A-Za-z0-9_$]/.test(c); };
+  const isSpaceChar = (c) => { const code = c.charCodeAt(0); return code < 256 ? SPACE_CODES[code] === 1 : /\s/.test(c); };
   const isRelative = (spec) => /^(?:\.{1,2}\/|https?:\/\/|\/)/.test(spec);
   const swap = (spec) => (isRelative(spec) ? rewriteRef(baseUrl, spec, makeProxyUrl) : spec);
   const REGEX_KEYWORDS = new Set(['return', 'typeof', 'case', 'in', 'of', 'new', 'delete', 'void', 'yield', 'await', 'do', 'else', 'instanceof']);
@@ -588,8 +598,11 @@ function rewriteJsImports(js, baseUrl, makeProxyUrl = proxyUrl) {
     // non-keyword word (identifier or number) therefore means
     // division; a pending regex keyword (return/typeof/...) or an
     // empty word with a regex-allowed prevSig means a regex literal.
-    const regexAllowedPrev = /^(?:$|\(|,|=|:|\[|!|&|\||\?|{|}|;|return|typeof|case|in|of|new|delete|void|yield|await|do|else|instanceof)$/.test(importArg !== null ? argPrev : prevSig);
-    if (c === '/' && (REGEX_KEYWORDS.has(word) || (word === '' && regexAllowedPrev))) {
+    // The regex test only matters when this char is '/', so run it
+    // lazily: testing every character of a multi-MB bundle wasted a
+    // regex evaluation per byte for a branch that almost never fires.
+    if (c === '/' && (REGEX_KEYWORDS.has(word) ||
+        (word === '' && /^(?:$|\(|,|=|:|\[|!|&|\||\?|{|}|;|return|typeof|case|in|of|new|delete|void|yield|await|do|else|instanceof)$/.test(importArg !== null ? argPrev : prevSig)))) {
       // Regex literal: pass through until the closing slash (outside []).
       let j = i + 1;
       let inClass = false;
@@ -629,10 +642,10 @@ function rewriteJsImports(js, baseUrl, makeProxyUrl = proxyUrl) {
           importArg += c;
         }
         argPrev = ')';
-      } else if (/[A-Za-z0-9_$]/.test(c)) {
+      } else if (isWordChar(c)) {
         importArg += c;
         argPrev = 'ident';
-      } else if (!/\s/.test(c)) {
+      } else if (!isSpaceChar(c)) {
         importArg += c;
         argPrev = c;
       } else {
@@ -641,13 +654,13 @@ function rewriteJsImports(js, baseUrl, makeProxyUrl = proxyUrl) {
       i += 1;
       continue;
     }
-    if (/[A-Za-z0-9_$]/.test(c)) {
+    if (isWordChar(c)) {
       if (!word) wordPrev = lastNonSpace;
       word += c;
       out += c;
     } else {
       flushWord();
-      if (!/\s/.test(c)) {
+      if (!isSpaceChar(c)) {
         if (c === '(' && lastWord === 'import' && wordPrev !== '.') {
           // Begin capturing: emit the wrapper prefix now (the `import`
           // word itself was already emitted), the argument (and its

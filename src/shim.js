@@ -45,6 +45,26 @@ const SHIM = `
     function accessToken() {
       try { return sessionStorage.getItem('proxio_x_token') || ''; } catch (e) { return ''; }
     }
+    // Token-less prox() results are cached: game loops re-issue the
+    // same texture/script URLs thousands of times, and re-parsing +
+    // re-encoding each one was a steady CPU drain. The cache is only
+    // used when no access token is set, so a token appearing later
+    // always bypasses it instead of serving stale token-less URLs.
+    var proxCache = null; // Map<string, string>
+    function proxUncached(u, t) {
+      var abs = new URL(u, PAGE);
+      if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return u;
+      if (abs.origin === location.origin) {
+        // A URL built from the proxied page's own address, e.g.
+        // new URL('textures/x.png', location.href) or
+        // location.href + 'x': the browser resolved it against
+        // /proxy?u=… so it landed on the Proxio-X origin. Re-root it
+        // on the target origin, unless it is a Proxio-X internal path.
+        if (/^\\/(proxy|proxy-ws|api)(\\?|\\/|$)/.test(abs.pathname)) return u;
+        abs = new URL(abs.pathname + abs.search + abs.hash, PAGE);
+      }
+      return '/proxy?u=' + b64url(abs.href) + (t ? '&t=' + encodeURIComponent(t) : '');
+    }
     function prox(u) {
       try {
         if (skip(u)) return u;
@@ -52,19 +72,17 @@ const SHIM = `
         // origin itself: leave it alone. (Relative /proxy?u=… values
         // must NOT be re-resolved against the page URL.)
         if (typeof u === 'string' && (u.indexOf('/proxy?') === 0 || u.indexOf('/proxy-ws?') === 0)) return u;
-        var abs = new URL(u, PAGE);
-        if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return u;
-        if (abs.origin === location.origin) {
-          // A URL built from the proxied page's own address, e.g.
-          // new URL('textures/x.png', location.href) or
-          // location.href + 'x': the browser resolved it against
-          // /proxy?u=… so it landed on the Proxio-X origin. Re-root it
-          // on the target origin, unless it is a Proxio-X internal path.
-          if (/^\\/(proxy|proxy-ws|api)(\\?|\\/|$)/.test(abs.pathname)) return u;
-          abs = new URL(abs.pathname + abs.search + abs.hash, PAGE);
-        }
         var t = accessToken();
-        return '/proxy?u=' + b64url(abs.href) + (t ? '&t=' + encodeURIComponent(t) : '');
+        if (typeof u === 'string' && !t) {
+          if (!proxCache) proxCache = new Map();
+          var hit = proxCache.get(u);
+          if (hit !== undefined) return hit;
+          var result = proxUncached(u, t);
+          if (proxCache.size >= 1024) proxCache.clear();
+          proxCache.set(u, result);
+          return result;
+        }
+        return proxUncached(u, t);
       } catch (e) { dbg(e); return u; }
     }
     // CAPTCHA API scripts (Turnstile, reCAPTCHA) detect themselves by
@@ -354,11 +372,28 @@ const SHIM = `
     if (window.Worker) { var OrigWorker = window.Worker; window.Worker = wrapWorker(OrigWorker); }
     if (window.SharedWorker) { var OrigSharedWorker = window.SharedWorker; window.SharedWorker = wrapWorker(OrigSharedWorker); }
 
-    // window.open
+    // window.open — proxied, and blocked when the user enabled pop-up
+    // blocking and the call is not part of a recent user gesture
+    // (click / key). The setting lives in the shell's localStorage,
+    // which proxied pages share because they are same-origin.
+    var lastGesture = 0;
+    try {
+      ['pointerdown', 'keydown'].forEach(function (t) {
+        document.addEventListener(t, function () { lastGesture = Date.now(); }, true);
+      });
+    } catch (e) { dbg(e); }
     if (window.open) {
       var origOpenWin = window.open.bind(window);
       window.open = function () {
-        try { if (typeof arguments[0] === 'string') arguments[0] = prox(arguments[0]); } catch (e) { dbg(e); }
+        try {
+          var blocked = false;
+          try {
+            var parsed = JSON.parse(localStorage.getItem('proxio-x.settings') || '{}');
+            blocked = parsed.blockPopups !== false && Date.now() - lastGesture > 600;
+          } catch (x) {}
+          if (blocked) return null;
+          if (typeof arguments[0] === 'string') arguments[0] = prox(arguments[0]);
+        } catch (e) { dbg(e); }
         return origOpenWin.apply(null, arguments);
       };
     }
@@ -434,33 +469,55 @@ const SHIM = `
       try { window.EventSource.prototype = OrigES.prototype; } catch (e) { dbg(e); }
     }
 
-    // Rewrite src/href on elements added after load.
+    // Rewrite src/href on elements added after load. Mutations are
+    // coalesced into one pass per animation frame: pages (games
+    // especially) churn the DOM constantly, and rewriting every
+    // microtask batch synchronously stuttered the main thread. The IDL
+    // setters and setAttribute wrapper already catch the loads that
+    // race the observer, so deferring this sweep by a frame is safe.
     try {
-      new MutationObserver(function (mutations) {
-        mutations.forEach(function (m) {
-          m.addedNodes.forEach(function (node) {
-            if (node.nodeType !== 1) return;
-            ['src', 'href', 'action', 'poster', 'data'].forEach(function (attr) {
-              try {
-                var v = node.getAttribute && node.getAttribute(attr);
-                // Rewrite relative refs too (resolve against PAGE), not
-                // just absolute ones — relative dynamic srcs must not
-                // load from the Proxio-X origin.
-                if (v) { var p = prox(v); if (p !== v) node.setAttribute(attr, p); }
-              } catch (e) { dbg(e); }
-            });
-            if (node.querySelectorAll) {
-              node.querySelectorAll('a[href],img[src],script[src],iframe[src],link[href],form[action]').forEach(function (el) {
-                ['src', 'href', 'action'].forEach(function (attr) {
-                  try {
-                    var v = el.getAttribute(attr);
-                    if (v) { var p = prox(v); if (p !== v) el.setAttribute(attr, p); }
-                  } catch (e) { dbg(e); }
-                });
+      var pendingBatches = [];
+      var flushScheduled = false;
+      var processBatches = function () {
+        flushScheduled = false;
+        var batches = pendingBatches;
+        pendingBatches = [];
+        batches.forEach(function (mutations) {
+          mutations.forEach(function (m) {
+            m.addedNodes.forEach(function (node) {
+              if (node.nodeType !== 1) return;
+              ['src', 'href', 'action', 'poster', 'data'].forEach(function (attr) {
+                try {
+                  var v = node.getAttribute && node.getAttribute(attr);
+                  // Rewrite relative refs too (resolve against PAGE), not
+                  // just absolute ones — relative dynamic srcs must not
+                  // load from the Proxio-X origin.
+                  if (v) { var p = prox(v); if (p !== v) node.setAttribute(attr, p); }
+                } catch (e) { dbg(e); }
               });
-            }
+              // Leaf elements have no descendants to scan; skip the
+              // querySelectorAll call (the expensive part) for them.
+              if (node.querySelectorAll && node.children && node.children.length) {
+                node.querySelectorAll('a[href],img[src],script[src],iframe[src],link[href],form[action]').forEach(function (el) {
+                  ['src', 'href', 'action'].forEach(function (attr) {
+                    try {
+                      var v = el.getAttribute(attr);
+                      if (v) { var p = prox(v); if (p !== v) el.setAttribute(attr, p); }
+                    } catch (e) { dbg(e); }
+                  });
+                });
+              }
+            });
           });
         });
+      };
+      new MutationObserver(function (mutations) {
+        pendingBatches.push(mutations);
+        if (!flushScheduled) {
+          flushScheduled = true;
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(processBatches);
+          else processBatches();
+        }
       }).observe(document.documentElement, { childList: true, subtree: true });
     } catch (e) { dbg(e); }
   } catch (e) { dbg(e); /* never break the page */ }

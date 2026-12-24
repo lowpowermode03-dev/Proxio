@@ -61,6 +61,16 @@ still be displayed when they permit proxied access.
   `PROXIO_X_PRIVACY_HEADERS=0`); per-site cookie view/clear in page info
 - Dark / light themes, accent colours, animation toggle, search engine,
   homepage background
+- **Virus protection** — URL risk scoring (IP-literal hosts, punycode,
+  credential-harvest paths) with warnings, an address-bar shield, a user
+  blocklist, and server-side blocking of executable downloads
+  (`.exe`, `.msi`, `.apk`, …) and known ad/tracker subresources
+  (`PROXIO_X_ADBLOCK` / `PROXIO_X_BLOCK_EXECUTABLES` /
+  `PROXIO_X_BLOCKED_DOMAINS`); block counters via `GET /api/stats`
+- **Extensions** — install CSS themes, URL rewrites and blocklists from a
+  gallery, or add your own; import/export as JSON
+- **Command palette** (`Ctrl+K`), **reader view**, **HTTPS enforcement**,
+  **pop-up blocking**, **history search**, **bookmark import/export**
 
 ### Server security
 - SSRF protection: protocol allowlist (`http`/`https` only), DNS resolution

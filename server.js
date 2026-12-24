@@ -3,7 +3,7 @@
 const path = require('node:path');
 const express = require('express');
 const config = require('./src/config');
-const { handleProxy, clearCookies, getSiteData, clearSiteData, attachWebSocket } = require('./src/proxyHandler');
+const { handleProxy, clearCookies, getSiteData, clearSiteData, attachWebSocket, getStats } = require('./src/proxyHandler');
 const { handleDownload, startDownloadJob, downloadJobStatus, downloadJobFile } = require('./src/download');
 const { proxyRateLimit } = require('./src/rateLimit');
 
@@ -19,6 +19,9 @@ function createApp() {
   });
 
   app.post('/api/cookies/clear', express.json({ limit: '10kb' }), clearCookies);
+
+  // Protection counters for the privacy dashboard.
+  app.get('/api/stats', (req, res) => res.json(getStats()));
 
   // Per-site cookie metadata / clearing for the page-info panel.
   app.get('/api/site-data', getSiteData);

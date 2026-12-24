@@ -110,7 +110,39 @@ const DEFAULT_SETTINGS = {
   history: true, rememberTabs: true, background: 'black',
   backgroundColor: '', backgroundImage: '', gameMode: false,
   forceEnglish: true,
+  // Safety: always upgrade http → https, warn before risky sites,
+  // and block script-triggered pop-ups in proxied pages.
+  httpsOnly: true, virusProtection: true, blockPopups: true,
 };
+
+// The 24 built-in features. Shown in Settings → Features; keep this
+// list honest — every entry is implemented in this app.
+const FEATURES = [
+  ['Tabbed browsing', 'Multiple tabs, pinned tabs, Ctrl+1–9, wheel switching'],
+  ['Bookmarks', 'Bookmark bar, Ctrl+D, import & export'],
+  ['History', 'Day-grouped history with search and per-item delete'],
+  ['Private browsing', 'Incognito sessions that save nothing (Ctrl+Shift+N)'],
+  ['Game mode', 'Key relay into the page for WASD / arrow controls'],
+  ['Find in page', 'Ctrl+F with in-place highlighting'],
+  ['Per-tab zoom', 'Ctrl + / − / 0, remembered per tab'],
+  ['Fullscreen', 'F11 fullscreen browsing'],
+  ['Download as .zip', 'Ctrl+S saves the page and its assets'],
+  ['Search engines', 'Google, DuckDuckGo, Bing, Brave, Yahoo, Yandex, Ecosia'],
+  ['Forced English', 'Accept-Language pinning fixes French Google'],
+  ['Themes & backgrounds', 'Light, dark, system themes and custom backgrounds'],
+  ['Site data manager', 'View and clear per-site cookies from the lock icon'],
+  ['WebSocket proxying', '/proxy-ws tunnels for chat and game servers'],
+  ['Worker proxying', 'Web Workers load through the proxy (blob bootstrap)'],
+  ['Session restore', 'Restore open tabs on start'],
+  ['Reopen closed tab', 'Ctrl+Shift+T'],
+  ['New-tab speed dial', 'Draggable shortcut tiles, add / edit / remove'],
+  ['Extensions', 'CSS themes, URL rewrites and blocklists from a gallery'],
+  ['Virus protection', 'Risk scoring, warnings, executable-download blocking'],
+  ['Ad & tracker blocking', 'Known ad/analytics hosts dropped server-side'],
+  ['HTTPS enforcement', 'http:// upgrades to https:// automatically'],
+  ['Command palette', 'Ctrl+K to jump to tabs, bookmarks, history and actions'],
+  ['Reader view', 'Clean article reading mode for any page'],
+];
 let settings = { ...DEFAULT_SETTINGS };
 try { settings = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('proxio-x.settings') || '{}') }; } catch {}
 
@@ -168,6 +200,9 @@ function applySettings() {
   syncLanguageCookie();
   $('#setHistory').checked = settings.history;
   $('#setRememberTabs').checked = settings.rememberTabs;
+  $('#setHttpsOnly').checked = settings.httpsOnly !== false;
+  $('#setVirusProtection').checked = settings.virusProtection !== false;
+  $('#setBlockPopups').checked = settings.blockPopups !== false;
   $('#bgColor').value = settings.backgroundColor || '#0a0a0a';
   renderBgSwatches();
   applyBackground();
@@ -229,7 +264,104 @@ function visibleShortcuts() {
 function normalizeUrl(raw) {
   raw = String(raw || '').trim();
   if (!raw) return null;
-  return /^https?:\/\//i.test(raw) ? raw : 'https://' + raw;
+  const withScheme = /^https?:\/\//i.test(raw) ? raw : 'https://' + raw;
+  // HTTPS enforcement: upgrade plain http unless the user turned it off.
+  if (settings.httpsOnly && /^http:\/\//i.test(withScheme)) return withScheme.replace(/^http:\/\//i, 'https://');
+  return withScheme;
+}
+
+/* ── Safety: user blocklist + URL risk scoring ── */
+function loadBlocklist() { try { return JSON.parse(localStorage.getItem('proxio-x.blocklist') || '[]'); } catch { return []; } }
+function saveBlocklist(list) { try { localStorage.setItem('proxio-x.blocklist', JSON.stringify(list)); } catch {} }
+function isBlockedHost(host, entries) {
+  if (!host) return false;
+  const h = host.toLowerCase().replace(/\.$/, '');
+  return (entries || []).some((e) => {
+    const entry = String(e).toLowerCase().trim();
+    if (!entry) return false;
+    return entry.startsWith('*.') ? (h.endsWith(entry.slice(1)) && h !== entry.slice(2)) : (h === entry || h.endsWith('.' + entry));
+  });
+}
+// Client-side mirror of src/threats.js scoreUrlRisk (kept heuristic
+// and instant — no network needed before navigation).
+function urlRisk(rawUrl) {
+  const reasons = [];
+  let score = 0;
+  let url;
+  try { url = new URL(rawUrl); } catch { return { level: 'safe', score: 0, reasons }; }
+  const host = url.hostname.toLowerCase();
+  const path = (url.pathname + url.search).toLowerCase();
+  if (url.protocol === 'http:') { score += 1; reasons.push('Unencrypted HTTP'); }
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) { score += 2; reasons.push('IP address instead of a domain name'); }
+  if (host.startsWith('xn--') || host.includes('.xn--')) { score += 2; reasons.push('Punycode domain (look-alike letters)'); }
+  if (host.split('.').length >= 5) { score += 1; reasons.push('Excessive subdomains'); }
+  if (/^\/?(login|signin|verify|secure|account|wallet|update|confirm|recover|reset)([-_./]|$)/.test(path)) { score += 2; reasons.push('Credential-harvest style path'); }
+  if (/free[-_]?(money|bitcoin|crypto|prize|iphone|gift|robux|v-bucks)/.test(path)) { score += 2; reasons.push('Too-good-to-be-true offer'); }
+  if (/\.top$|\.xyz$|\.buzz$|\.club$|\.click$|\.loan$|\.win$/.test(host)) { score += 1; reasons.push('High-risk top-level domain'); }
+  if (url.username || url.password) { score += 2; reasons.push('Embedded credentials in URL'); }
+  return { level: score >= 4 ? 'danger' : score >= 2 ? 'caution' : 'safe', score, reasons };
+}
+
+/* ── Extensions ──
+   Extensions are stored in localStorage. Types:
+   - css: applied to the Proxio-X shell via one <style> tag.
+   - rewrite: one `pattern|replacement` rule per line, applied to
+     navigation inputs (e.g. stripping utm_ tracking parameters).
+   - block: one domain per line, merged into the blocklist. */
+const EXTENSION_GALLERY = [
+  { id: 'clean-theme', name: 'Clean monochrome', desc: 'Sharper hairlines, no shadows, airier spacing.', type: 'css', enabled: true,
+    payload: ':root{--shadow:none!important}.tab,.tile,.box{border-color:rgba(128,128,128,.35)!important}.home{padding-top:40px}' },
+  { id: 'compact-tabs', name: 'Compact tabs', desc: 'Shorter tab strip for many open tabs.', type: 'css', enabled: true,
+    payload: '.tab{height:26px!important;font-size:11.5px!important}.tabs{padding-top:3px!important}' },
+  { id: 'strip-tracking', name: 'Strip tracking parameters', desc: 'Removes utm_* and tracking query parameters.', type: 'rewrite', enabled: true,
+    payload: '[?&](utm_[a-z]+|fbclid|gclid|mc_cid|mc_eid)=[^&#]*& ==> &\n[?&](utm_[a-z]+|fbclid|gclid|mc_cid|mc_eid)=[^&#]*(?=#|$) ==>\n\\?& ==> ?\n\\?(&|$) ==>' },
+  { id: 'no-trackers', name: 'Block tracker domains', desc: 'Blocks common analytics and ad domains.', type: 'block', enabled: true,
+    payload: 'doubleclick.net\ngooglesyndication.com\ngoogle-analytics.com\nhotjar.io\nfacebook.net\nscorecardresearch.com\nquantserve.com' },
+  { id: 'wide-search', name: 'Wide search', desc: 'A wider home search box.', type: 'css', enabled: true,
+    payload: '.box.big{max-width:680px!important}' },
+  { id: 'focus-mode', name: 'Focus mode', desc: 'Hides the bookmarks bar and keeps the chrome minimal.', type: 'css', enabled: true,
+    payload: '.marks{display:none!important}#privateBanner,#gameHint{display:none!important}' },
+];
+function loadExtensions() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('proxio-x.extensions') || 'null');
+    if (Array.isArray(raw)) return raw;
+  } catch {}
+  return [];
+}
+function saveExtensions(list) { try { localStorage.setItem('proxio-x.extensions', JSON.stringify(list)); } catch {} }
+function galleryExtension(id) { return EXTENSION_GALLERY.find((e) => e.id === id); }
+function extensionInstalled(id) { return loadExtensions().some((e) => e.id === id); }
+function applyExtensions() {
+  // CSS: one combined <style> from every enabled CSS extension.
+  let style = document.getElementById('ext-css');
+  const css = loadExtensions().filter((e) => e.enabled && e.type === 'css').map((e) => e.payload).join('\n');
+  if (css) {
+    if (!style) { style = document.createElement('style'); style.id = 'ext-css'; document.head.appendChild(style); }
+    style.textContent = css;
+  } else if (style) style.remove();
+  const count = loadExtensions().filter((e) => e.enabled).length;
+  const el = $('#extCount'); if (el) el.textContent = `${count} extension${count === 1 ? '' : 's'} enabled`;
+}
+function extensionRewrite(input) {
+  let out = input;
+  for (const ext of loadExtensions()) {
+    if (!ext.enabled || ext.type !== 'rewrite') continue;
+    for (const line of String(ext.payload || '').split('\n')) {
+      const rule = line.trim();
+      if (!rule || !rule.includes('==>')) continue;
+      const [pattern, replacement = ''] = rule.split('==>').map((s) => s.trim());
+      try { out = out.replace(new RegExp(pattern, 'gi'), replacement); } catch {}
+    }
+  }
+  return out;
+}
+function effectiveBlocklist() {
+  const domains = [...loadBlocklist()];
+  for (const ext of loadExtensions()) {
+    if (ext.enabled && ext.type === 'block') domains.push(...String(ext.payload || '').split('\n').map((s) => s.trim()).filter(Boolean));
+  }
+  return domains;
 }
 
 /* ── Bookmarks (local storage only) ── */
@@ -316,7 +448,15 @@ function closeTab(id) {
   renderTabs();
   scheduleSaveTabs();
 }
+let lastTabSignature = '';
 function renderTabs() {
+  // Rebuilding the strip (innerHTML + re-attaching every listener)
+  // on each navigation, load event, title update and favicon probe
+  // was the main shell jank. Only rebuild when something visible
+  // actually changed.
+  const signature = tabs.map((t) => [t.id, t.id === activeTabId ? 1 : 0, t.pinned ? 1 : 0, t.loading ? 1 : 0, t.title, t.favicon || ''].join(':')).join('|');
+  if (signature === lastTabSignature) { syncToolbar(); return; }
+  lastTabSignature = signature;
   // Pinned tabs stay at the front (stable within each group).
   const ordered = [...tabs].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
   $('#tabs').innerHTML = ordered.map((t) => `
@@ -595,7 +735,10 @@ function isUrlLike(input) {
 function parseInput(input) {
   input = String(input || '').trim();
   if (!input) return null;
-  if (/^https?:\/\//i.test(input)) return input;
+  if (/^https?:\/\//i.test(input)) {
+    // HTTPS enforcement on explicit http:// addresses too.
+    return settings.httpsOnly && /^http:\/\//i.test(input) ? input.replace(/^http:\/\//i, 'https://') : input;
+  }
   if (isUrlLike(input)) return 'https://' + input;
   // Google search localizes by Accept-Language; pin hl=en when English
   // is forced so results stay English even with a saved French cookie.
@@ -605,8 +748,25 @@ function parseInput(input) {
   return (ENGINES[settings.engine]?.url || ENGINES.duckduckgo.url) + encodeURIComponent(input);
 }
 function navigate(tab, input) {
-  const target = parseInput(input);
+  // Extensions rewrite navigation inputs first (e.g. strip trackers).
+  const target = parseInput(extensionRewrite(String(input || '')));
   if (!target) return;
+  // Blocklist (user entries + enabled block extensions) — checked
+  // before anything loads.
+  try {
+    const host = new URL(target).hostname;
+    if (isBlockedHost(host, effectiveBlocklist())) {
+      toast(`Blocked by your blocklist: ${host}`);
+      return;
+    }
+  } catch {}
+  // Virus protection: warn (with the reasons) before risky sites.
+  if (settings.virusProtection) {
+    const risk = urlRisk(target);
+    if (risk.level === 'danger') {
+      if (!confirm(`This site looks risky:\n\n${risk.reasons.join('\n')}\n\nContinue anyway?`)) return;
+    }
+  }
   tab.history = tab.history.slice(0, tab.index + 1);
   tab.history.push(target);
   tab.index = tab.history.length - 1;
@@ -690,17 +850,20 @@ function onIframeLoad(tab) {
   }, 60);
 }
 function detectFavicon(tab) {
+  const fav = faviconFor(tab.url);
+  if (!fav || tab.faviconProbedFor === fav) return; // already probed for this URL
+  tab.faviconProbedFor = fav;
   try {
     const img = new Image();
-    img.onload = () => { if (img.naturalWidth > 0) { tab.favicon = faviconFor(tab.url); renderTabs(); } };
-    img.src = faviconFor(tab.url);
+    img.onload = () => { if (img.naturalWidth > 0 && tab.favicon !== fav) { tab.favicon = fav; renderTabs(); } };
+    img.src = fav;
   } catch {}
 }
 function showHome(tab) {
   tab.url = null; tab.title = 'New Tab'; tab.loading = false; tab.iframe = null; tab.find = null;
   clearInterval(tab.progressTimer);
   clearTimeout(tab.loadTimer);
-  tab.pane.innerHTML = homeHtml();
+  tab.pane.innerHTML = homeHtml(tab);
   wireHome(tab);
   renderTabs();
   syncToolbar();
@@ -714,7 +877,7 @@ function showHome(tab) {
 function engineFavicon(engineKey) {
   try { return faviconFor(new URL(ENGINES[engineKey].url).origin + '/'); } catch { return ''; }
 }
-function homeHtml() {
+function homeHtml(tab) {
   const recent = [];
   const seen = new Set();
   if (settings.history && !privateMode) {
@@ -744,15 +907,18 @@ function homeHtml() {
       </label>
     </form>
     <div class="tiles" data-tiles>
-      ${visibleShortcuts().map(([name, url], i) => `
+      ${visibleShortcuts().slice(0, tab?.showAllTiles ? undefined : 8).map(([name, url], i) => `
         <div class="tile" data-url="${escapeHtml(url)}" tabindex="0" role="link" draggable="true" title="${escapeHtml(name)}" style="animation-delay:${i * 35}ms">
-          <div class="ico"><span class="letter">${escapeHtml(name[0]?.toUpperCase() || '·')}</span><img src="${faviconFor(url)}" alt="" onload="this.naturalWidth>0 && this.parentNode.classList.add('has-img')" onerror="this.remove()"></div>
+          <div class="ico"><span class="letter">${escapeHtml(name[0]?.toUpperCase() || '·')}</span><img src="${faviconFor(url)}" alt="" loading="lazy" decoding="async" onload="this.naturalWidth>0 && this.parentNode.classList.add('has-img')" onerror="this.remove()"></div>
           <div class="name">${escapeHtml(name)}</div>
           <div class="actions">
             <button data-edit-tile aria-label="Edit shortcut">${icon('pencil')}</button>
             <button data-del-tile aria-label="Remove shortcut">${icon('x')}</button>
           </div>
         </div>`).join('')}
+      ${visibleShortcuts().length > 8 ? `<button class="tile add-tile" data-toggle-tiles>
+        <div class="ico">${icon(tab?.showAllTiles ? 'chev' : 'plus')}</div><div class="name">${tab?.showAllTiles ? 'Fewer' : 'All sites'}</div>
+      </button>` : ''}
       <button class="tile add-tile" data-add-shortcut>
         <div class="ico">${icon('plus')}</div><div class="name">Add</div>
       </button>
@@ -818,6 +984,7 @@ function wireHome(tab) {
     });
   });
   tab.pane.querySelector('[data-add-shortcut]')?.addEventListener('click', () => openShortcutDialog({}));
+  tab.pane.querySelector('[data-toggle-tiles]')?.addEventListener('click', () => { tab.showAllTiles = !tab.showAllTiles; showHome(tab); });
   tab.pane.querySelectorAll('[data-shortcut]').forEach((btn) =>
     btn.addEventListener('click', () => navigate(tab, btn.dataset.shortcut)));
 }
@@ -867,11 +1034,17 @@ function syncToolbar() {
   $('#btnReload').title = tab?.loading ? 'Stop loading (Esc)' : 'Reload (Ctrl+R)';
   const isHome = !tab?.url;
   $('#addrIcon').innerHTML = icon(isHome ? 'search' : (/^https:/i.test(tab.url) ? 'lock' : 'globe'));
-  const bookmarked = Boolean(tab?.url && isBookmarked(tab.url));
-  $('#btnStar').classList.toggle('on', bookmarked);
-  $('#btnStar').innerHTML = icon(bookmarked ? 'star-fill' : 'star');
-  $('#btnStar').title = bookmarked ? 'Remove bookmark' : 'Bookmark this page';
-  $('#btnPrivate').classList.toggle('on', privateMode);
+  // Shield badge: visible when the current site trips the risk heuristics.
+  const badge = $('#shieldBadge');
+  if (badge && tab?.url) {
+    const risk = urlRisk(tab.url);
+    badge.classList.toggle('hidden', risk.level === 'safe');
+    badge.classList.toggle('warn', risk.level === 'caution');
+    badge.classList.toggle('danger', risk.level === 'danger');
+    badge.title = risk.level === 'safe' ? 'Site risk' : `Risk: ${risk.reasons.join(', ')}`;
+  } else if (badge) {
+    badge.classList.add('hidden');
+  }
   // Pencil FAB only on the new-tab page, like IProxy.
   $('#penBtn').classList.toggle('hidden', !isHome);
   $('#penBtn').setAttribute('aria-expanded', String(!$('#pop').hidden));
@@ -909,7 +1082,9 @@ function dayLabel(at) {
 }
 function renderHistory() {
   const list = $('#historyList');
-  const items = loadHistory();
+  const query = ($('#historySearch')?.value || '').toLowerCase().trim();
+  let items = loadHistory();
+  if (query) items = items.filter((h) => `${h.title || ''} ${h.url}`.toLowerCase().includes(query));
   if (!items.length) {
     list.innerHTML = `<p class="empty-note">${settings.history ? 'No history yet. Pages you visit will appear here.' : 'History saving is off. Turn it on in the customize popover to keep a record of visits.'}</p>`;
     return;
@@ -1059,11 +1234,8 @@ function wireEvents() {
   $('#btnNewTab').addEventListener('click', () => createTab());
   $('#btnBack').addEventListener('click', goBack);
   $('#btnForward').addEventListener('click', goForward);
-  $('#btnHome').addEventListener('click', () => { const t = activeTab(); t.history = []; t.index = -1; showHome(t); });
   $('#btnReload').addEventListener('click', () => { activeTab()?.loading ? stopLoading() : refresh(); });
-  $('#btnPrivate').addEventListener('click', () => togglePrivate());
   $('#btnPrivateOff').addEventListener('click', () => togglePrivate(false));
-  $('#btnGame').addEventListener('click', () => setGameMode());
   // Page info: the lock/globe icon shows the actual upstream address
   // (the address bar may show a search query or a stale value).
   $('#addrIcon').addEventListener('click', () => {
@@ -1134,9 +1306,20 @@ function wireEvents() {
   $('#btnGameHintOff').addEventListener('click', () => $('#gameHint')?.classList.add('hidden'));
   // Always installed; no-ops unless game mode is on.
   ['keydown', 'keyup', 'keypress'].forEach((type) => document.addEventListener(type, relayKeyEvent, true));
-  $('#btnHistory').addEventListener('click', openHistory);
   $('[data-close-history]').addEventListener('click', closeHistory);
-  $('#btnStar').addEventListener('click', () => toggleBookmark(activeTab()));
+  $('[data-close-extensions]').addEventListener('click', closeExtensions);
+  $('#historySearch').addEventListener('input', renderHistory);
+  $('#paletteInput').addEventListener('input', () => { paletteIndex = 0; renderPalette(); });
+  $('#paletteInput').addEventListener('keydown', (e) => {
+    const items = paletteItems($('#paletteInput').value);
+    if (e.key === 'ArrowDown') { e.preventDefault(); paletteIndex = Math.min(items.length - 1, paletteIndex + 1); renderPalette(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); paletteIndex = Math.max(0, paletteIndex - 1); renderPalette(); }
+    else if (e.key === 'Enter') { e.preventDefault(); const item = items[paletteIndex]; closePalette(); item?.run(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closePalette(); }
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#palette') && !e.target.closest('#menu') && !e.target.closest('#btnMenu')) closePalette();
+  });
   $('#btnMenu').addEventListener('click', (e) => { e.stopPropagation(); toggleMenu(); });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#menu') && !e.target.closest('#btnMenu')) closeMenu();
@@ -1155,13 +1338,18 @@ function wireEvents() {
     if (action === 'new-tab') createTab();
     if (action === 'private-tab') { togglePrivate(true); createTab(); }
     if (action === 'game-mode') setGameMode();
+    if (action === 'reader') openReader(tab);
     if (action === 'bookmark') toggleBookmark(tab);
+    if (action === 'bookmarks-export') exportBookmarks();
+    if (action === 'bookmarks-import') $('#bookmarkImport').click();
     if (action === 'pin') togglePin(tab);
     if (action === 'fullscreen') toggleFullscreen();
     if (action === 'zoom-in') setZoom(tab, (tab?.zoom || 1) + 0.1);
     if (action === 'zoom-out') setZoom(tab, (tab?.zoom || 1) - 0.1);
     if (action === 'zoom-reset') setZoom(tab, 1);
     if (action === 'download') downloadPage(tab?.url);
+    if (action === 'extensions') openExtensions();
+    if (action === 'palette') openPalette();
     if (action === 'history') openHistory();
     if (action === 'settings' || action === 'about') openPop();
     if (action === 'clear') clearAllData();
@@ -1208,6 +1396,42 @@ function wireEvents() {
     settings.rememberTabs = e.target.checked; saveSettings();
     if (!settings.rememberTabs) localStorage.removeItem('proxio-x.tabs');
   });
+  // Safety toggles
+  $('#setHttpsOnly').addEventListener('change', (e) => { settings.httpsOnly = e.target.checked; saveSettings(); toast(e.target.checked ? 'HTTPS enforcement on' : 'HTTPS enforcement off'); });
+  $('#setVirusProtection').addEventListener('change', (e) => { settings.virusProtection = e.target.checked; saveSettings(); });
+  $('#setBlockPopups').addEventListener('change', (e) => { settings.blockPopups = e.target.checked; saveSettings(); });
+  // Blocklist manager
+  $('#btnAddBlocklist').addEventListener('click', () => {
+    const input = $('#blocklistInput');
+    const value = input.value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    if (!value) return;
+    const list = loadBlocklist();
+    if (!list.includes(value)) { list.push(value); saveBlocklist(list); }
+    input.value = '';
+    renderBlocklist();
+  });
+  $('#blocklistInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#btnAddBlocklist').click(); } });
+  // Extensions drawer + privacy dashboard
+  $('#btnOpenExtensions').addEventListener('click', openExtensions);
+  $('#btnExtExport').addEventListener('click', exportExtensions);
+  $('#btnExtImport').addEventListener('click', () => $('#extImportFile').click());
+  $('#extImportFile').addEventListener('change', (e) => importExtensionsFile(e.target.files?.[0]));
+  $('#bookmarkImport').addEventListener('change', (e) => importBookmarksFile(e.target.files?.[0]));
+  $('#extForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = $('#extName').value.trim();
+    const payload = $('#extPayload').value;
+    if (!name || !payload.trim()) return;
+    const list = loadExtensions();
+    list.push({ id: 'custom-' + Date.now(), name, desc: 'Custom extension', type: $('#extType').value, payload, enabled: true });
+    saveExtensions(list);
+    $('#extForm').reset();
+    applyExtensions(); renderExtensions(); syncSafetyStats();
+    toast(`Extension “${name}” installed`);
+  });
+  renderFeatures();
+  renderBlocklist();
+  syncSafetyStats();
   $('#bgSwatches').addEventListener('click', (e) => {
     const sw = e.target.closest('[data-bg]'); if (!sw) return;
     settings.background = sw.dataset.bg; settings.backgroundImage = ''; settings.backgroundColor = '';
@@ -1235,7 +1459,7 @@ function wireEvents() {
 
   async function clearAllData() {
     if (!confirm('Clear history, bookmarks, saved tabs, settings and Proxio-X proxy cookies?')) return;
-    ['proxio-x.history', 'proxio-x.bookmarks', 'proxio-x.tabs', 'proxio-x.settings', 'proxio-x.shortcuts', 'proxio-x.hiddenTiles', 'proxio-x.tileOrder']
+    ['proxio-x.history', 'proxio-x.bookmarks', 'proxio-x.tabs', 'proxio-x.settings', 'proxio-x.shortcuts', 'proxio-x.hiddenTiles', 'proxio-x.tileOrder', 'proxio-x.extensions', 'proxio-x.blocklist']
       .forEach((k) => localStorage.removeItem(k));
     try { await fetch('/api/cookies/clear', { method: 'POST' }); } catch {}
     settings = { ...DEFAULT_SETTINGS };
@@ -1257,7 +1481,11 @@ function wireEvents() {
 
   document.addEventListener('keydown', (e) => {
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '');
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      $('#palette').hidden ? openPalette() : closePalette();
+    }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       if (!$('#findBar').hidden && document.activeElement?.id === 'findInput') return;
       openFind();
@@ -1308,9 +1536,209 @@ function wireEvents() {
   });
 }
 
+/* ── Features list (Settings → Features) ── */
+function renderFeatures() {
+  const el = $('#featureList');
+  if (!el) return;
+  el.innerHTML = FEATURES.map(([name, desc]) => `<div class="feature-item"><b>${escapeHtml(name)}</b><span>${escapeHtml(desc)}</span></div>`).join('');
+}
+
+/* ── Blocklist manager + privacy dashboard ── */
+function renderBlocklist() {
+  const el = $('#blocklistList');
+  if (!el) return;
+  const list = loadBlocklist();
+  el.innerHTML = list.length
+    ? list.map((d) => `<li><span>${escapeHtml(d)}</span><button type="button" data-unblock="${escapeHtml(d)}" aria-label="Remove ${escapeHtml(d)}">×</button></li>`).join('')
+    : '<li class="empty">No blocked sites yet.</li>';
+  el.querySelectorAll('[data-unblock]').forEach((btn) => btn.addEventListener('click', () => {
+    saveBlocklist(loadBlocklist().filter((d) => d !== btn.dataset.unblock));
+    renderBlocklist();
+  }));
+}
+async function syncSafetyStats() {
+  try {
+    const res = await fetch('/api/stats');
+    if (res.ok) {
+      const s = await res.json();
+      const t = $('#statTrackers'), x = $('#statExecs');
+      if (t) t.textContent = s.blockedTrackers ?? 0;
+      if (x) x.textContent = s.blockedExecutables ?? 0;
+    }
+  } catch {}
+  const ps = $('#privacyStats');
+  if (ps) ps.textContent = `History: ${loadHistory().length} · Bookmarks: ${loadBookmarks().length} · Tabs: ${tabs.length} · Blocked sites: ${loadBlocklist().length}`;
+}
+
+/* ── Extensions manager ── */
+function openExtensions() { renderExtensions(); $('#extPanel').hidden = false; }
+function closeExtensions() { $('#extPanel').hidden = true; }
+function renderExtensions() {
+  const installed = loadExtensions();
+  const box = $('#extInstalled');
+  box.innerHTML = installed.length
+    ? installed.map((e) => `
+      <div class="ext-item">
+        <div class="ext-meta"><b>${escapeHtml(e.name)}</b><span>${escapeHtml(e.desc || e.type)}</span></div>
+        <label class="switch"><input type="checkbox" data-ext-toggle="${e.id}" ${e.enabled ? 'checked' : ''} aria-label="Enable ${escapeHtml(e.name)}"><span></span></label>
+        <button class="btn small" data-ext-remove="${e.id}" type="button">Remove</button>
+      </div>`).join('')
+    : '<p class="empty-note">No extensions installed yet. Pick one from the gallery below.</p>';
+  box.querySelectorAll('[data-ext-toggle]').forEach((cb) => cb.addEventListener('change', () => {
+    saveExtensions(loadExtensions().map((e) => (e.id === cb.dataset.extToggle ? { ...e, enabled: cb.checked } : e)));
+    applyExtensions(); syncSafetyStats();
+  }));
+  box.querySelectorAll('[data-ext-remove]').forEach((btn) => btn.addEventListener('click', () => {
+    saveExtensions(loadExtensions().filter((e) => e.id !== btn.dataset.extRemove));
+    applyExtensions(); renderExtensions(); syncSafetyStats();
+  }));
+  const gallery = $('#extGallery');
+  gallery.innerHTML = EXTENSION_GALLERY.map((e) => `
+    <div class="ext-item">
+      <div class="ext-meta"><b>${escapeHtml(e.name)}</b><span>${escapeHtml(e.desc)}</span></div>
+      <button class="btn small" data-ext-install="${e.id}" type="button" ${extensionInstalled(e.id) ? 'disabled' : ''}>${extensionInstalled(e.id) ? 'Installed' : 'Install'}</button>
+    </div>`).join('');
+  gallery.querySelectorAll('[data-ext-install]').forEach((btn) => btn.addEventListener('click', () => {
+    const base = galleryExtension(btn.dataset.extInstall);
+    if (!base) return;
+    const list = loadExtensions();
+    list.push({ ...base, enabled: true });
+    saveExtensions(list);
+    applyExtensions(); renderExtensions(); syncSafetyStats();
+    toast(`Extension “${base.name}” installed`);
+  }));
+}
+function exportExtensions() {
+  const blob = new Blob([JSON.stringify(loadExtensions(), null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'proxio-x-extensions.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+function importExtensionsFile(file) {
+  if (!file) return;
+  file.text().then((text) => {
+    try {
+      const parsed = JSON.parse(text);
+      const list = Array.isArray(parsed) ? parsed.filter((e) => e && e.id && e.name && e.payload) : [];
+      if (!list.length) throw new Error('no extensions');
+      saveExtensions([...loadExtensions(), ...list.filter((e) => !extensionInstalled(e.id))]);
+      applyExtensions(); renderExtensions(); syncSafetyStats();
+      toast('Extensions imported');
+    } catch { toast('Could not import extensions'); }
+  }).catch(() => toast('Could not import extensions'));
+}
+
+/* ── Command palette (Ctrl+K) ── */
+let paletteIndex = 0;
+function paletteItems(query) {
+  const q = query.toLowerCase().trim();
+  const match = (s) => !q || String(s).toLowerCase().includes(q);
+  const items = [];
+  for (const t of tabs) if (match(t.title) || match(t.url || '')) items.push({ label: `Tab: ${t.title || t.url}`, run: () => activateTab(t.id) });
+  for (const b of loadBookmarks()) if (match(b.name) || match(b.url)) items.push({ label: `Bookmark: ${b.name}`, run: () => navigate(activeTab(), b.url) });
+  for (const h of loadHistory().slice(0, 50)) if (match(h.title) || match(h.url)) items.push({ label: `History: ${h.title || h.url}`, run: () => navigate(activeTab(), h.url) });
+  const actions = [
+    ['New tab', () => createTab()],
+    ['Private tab', () => { togglePrivate(true); createTab(); }],
+    ['Game mode', () => setGameMode()],
+    ['Find in page', () => openFind()],
+    ['Download page as .zip', () => downloadCurrentPage()],
+    ['Reader view', () => openReader(activeTab())],
+    ['Extensions', () => openExtensions()],
+    ['History', () => openHistory()],
+    ['Settings', () => openPop()],
+    ['Home', () => { const t = activeTab(); t.history = []; t.index = -1; showHome(t); }],
+  ];
+  for (const [label, run] of actions) if (match(label)) items.push({ label: `Action: ${label}`, run });
+  return items.slice(0, 30);
+}
+function renderPalette() {
+  const list = $('#paletteList');
+  const items = paletteItems($('#paletteInput').value);
+  paletteIndex = Math.min(paletteIndex, Math.max(0, items.length - 1));
+  list.innerHTML = items.map((it, i) => `<li data-palette-item="${i}" class="${i === paletteIndex ? 'active' : ''}">${escapeHtml(it.label)}</li>`).join('') || '<li class="empty">No results</li>';
+  list.querySelectorAll('[data-palette-item]').forEach((el) => el.addEventListener('click', () => {
+    const item = items[Number(el.dataset.paletteItem)];
+    closePalette();
+    if (item) item.run();
+  }));
+}
+function openPalette() {
+  $('#palette').hidden = false;
+  $('#paletteInput').value = '';
+  paletteIndex = 0;
+  renderPalette();
+  $('#paletteInput').focus();
+}
+function closePalette() { $('#palette').hidden = true; }
+
+/* ── Reader view ── */
+function openReader(tab) {
+  const doc = tab?.iframe?.contentDocument;
+  if (!doc || !doc.body) { toast('No page loaded yet'); return; }
+  // Pick the container with the most text (article > main > body).
+  const candidates = [...doc.querySelectorAll('article, main, [role="article"]')];
+  candidates.push(doc.body);
+  let best = null, bestLen = 0;
+  for (const c of candidates) {
+    const text = c.innerText || '';
+    if (text.length > bestLen) { bestLen = text.length; best = c; }
+  }
+  if (!best || bestLen < 200) { toast('No readable article found on this page'); return; }
+  const title = doc.title || tab.title || '';
+  const paragraphs = [...best.querySelectorAll('p, h1, h2, h3, li')].map((p) => p.innerText?.trim()).filter(Boolean);
+  const body = paragraphs.length ? paragraphs : [best.innerText];
+  const reader = document.createElement('div');
+  reader.className = 'reader';
+  reader.innerHTML = `<button class="reader-close" aria-label="Close reader view">${icon('x')}</button>
+    <h1>${escapeHtml(title)}</h1>
+    ${body.map((p) => `<p>${escapeHtml(p)}</p>`).join('')}`;
+  reader.querySelector('.reader-close').addEventListener('click', () => {
+    tab.pane.innerHTML = '';
+    const iframe = document.createElement('iframe');
+    iframe.src = proxyUrl(tab.history[tab.index] || tab.url);
+    iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-presentation allow-pointer-lock allow-orientation-lock');
+    iframe.setAttribute('allow', 'camera; microphone; geolocation; clipboard-write; autoplay; encrypted-media; fullscreen');
+    iframe.addEventListener('load', () => onIframeLoad(tab));
+    tab.iframe = iframe;
+    tab.pane.appendChild(iframe);
+  });
+  tab.pane.innerHTML = '';
+  tab.pane.appendChild(reader);
+  tab.iframe = null;
+}
+
+/* ── Bookmark import / export (Netscape HTML) ── */
+function exportBookmarks() {
+  const items = loadBookmarks().map((b) => `        <DT><A HREF="${b.url}" ADD_DATE="${Math.floor(Date.now() / 1000)}">${escapeHtml(b.name)}</A></DT>`).join('\n');
+  const html = `<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<!-- This is an Netscape bookmark export file -->\n<HEAD><TITLE>Bookmarks</TITLE></HEAD>\n<BODY>\n<H1>Bookmarks</H1>\n<DL><p>\n${items}\n</DL><p>\n</BODY>\n</HTML>\n`;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+  a.download = 'proxio-x-bookmarks.html';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+function importBookmarksFile(file) {
+  if (!file) return;
+  file.text().then((text) => {
+    const found = [];
+    for (const m of text.matchAll(/<A[^>]*HREF="([^"]+)"[^>]*>([^<]*)<\/A>/gi)) {
+      if (/^https?:\/\//i.test(m[1])) found.push({ name: m[2].trim() || m[1], url: m[1] });
+    }
+    if (!found.length) { toast('No bookmarks found in that file'); return; }
+    const existing = new Set(loadBookmarks().map((b) => b.url));
+    saveBookmarks([...loadBookmarks(), ...found.filter((b) => !existing.has(b.url))]);
+    renderBookmarks();
+    toast(`Imported ${found.length} bookmark${found.length === 1 ? '' : 's'}`);
+  }).catch(() => toast('Could not import bookmarks'));
+}
+
 /* ── Boot ── */
 function init() {
   applySettings();
+  applyExtensions();
   wireEvents();
   renderBookmarks();
   let restored = false;

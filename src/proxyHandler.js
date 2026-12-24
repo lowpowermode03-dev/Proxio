@@ -6,6 +6,11 @@ const net = require('node:net');
 const tls = require('node:tls');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
+const { promisify } = require('node:util');
+const gunzipAsync = promisify(zlib.gunzip);
+const inflateAsync = promisify(zlib.inflate);
+const brotliDecompressAsync = promisify(zlib.brotliDecompress);
+const gzipAsync = promisify(zlib.gzip);
 
 const config = require('./config');
 const { ProxyError, validatedLookup, validateAndResolve } = require('./ssrf');
@@ -13,6 +18,11 @@ const { CookieJar } = require('./cookies');
 const { getRedisClient } = require('./redis');
 const { logError } = require('./logger');
 const { fromBase64Url, proxyUrl, contentTypeKind, rewriteBody, HtmlStreamRewriter } = require('./rewriter');
+const { isTrackerDomain, isExecutableDownload, isBlockedDomain } = require('./threats');
+
+// Protection counters, surfaced via GET /api/stats (privacy dashboard).
+const stats = { blockedTrackers: 0, blockedExecutables: 0, blockedDomains: 0 };
+function getStats() { return { ...stats }; }
 
 const jar = new CookieJar({
   store: config.cookieStore,
@@ -156,20 +166,22 @@ function buildUpstreamHeaders(req, target, selfOrigin) {
   return headers;
 }
 
-function decodeBuffered(buffer, encoding) {
+async function decodeBuffered(buffer, encoding) {
   // Upstream may ignore `Accept-Encoding: identity` and still send a
   // compressed body; decompress before rewriting instead of corrupting it.
+  // Async on purpose: the *Sync variants block the whole event loop for
+  // tens of ms on multi-MB bundles, stalling every other proxied request.
   switch (String(encoding || '').toLowerCase()) {
     case '':
     case 'identity':
       return buffer;
     case 'gzip':
     case 'x-gzip':
-      return zlib.gunzipSync(buffer);
+      return gunzipAsync(buffer);
     case 'deflate':
-      return zlib.inflateSync(buffer);
+      return inflateAsync(buffer);
     case 'br':
-      return zlib.brotliDecompressSync(buffer);
+      return brotliDecompressAsync(buffer);
     default:
       // Unknown encoding (e.g. zstd): serving the raw bytes as text would
       // corrupt the page, so fail loudly instead.
@@ -288,18 +300,33 @@ function fetchUpstream({ method, target, headers, body }) {
 /** Stream an HTML document through HtmlStreamRewriter (see rewriter.js). */
 function streamHtml(res, status, outHeaders, upstream, baseUrl, req) {
   const rw = new HtmlStreamRewriter(baseUrl, (u) => proxyUrl(u, req.query.t || ''));
+  // Gzip-stream when the client accepts it (same contract as the
+  // buffered path): first paint stays fast, slow connections still get
+  // a compressed body instead of raw HTML.
+  const gz = /gzip/i.test(String(req.headers['accept-encoding'] || '')) ? zlib.createGzip() : null;
+  if (gz) {
+    outHeaders['content-encoding'] = 'gzip';
+    outHeaders['vary'] = 'Accept-Encoding';
+    gz.on('error', () => res.destroy());
+    gz.pipe(res);
+  }
+  const send = (out) => {
+    if (!out) return;
+    if (gz) gz.write(out);
+    else res.write(out);
+  };
   res.writeHead(status, outHeaders);
-  upstream.on('data', (chunk) => {
-    const out = rw.write(chunk);
-    if (out) res.write(out);
-  });
+  upstream.on('data', (chunk) => send(rw.write(chunk)));
   upstream.on('end', () => {
-    const tail = rw.end();
-    if (tail) res.write(tail);
-    res.end();
+    send(rw.end());
+    if (gz) gz.end();
+    else res.end();
   });
   upstream.on('error', () => res.destroy());
-  res.on('close', () => { if (!res.writableEnded) upstream.destroy(); });
+  res.on('close', () => {
+    if (!res.writableEnded) upstream.destroy();
+    if (gz && !gz.writableEnded) gz.destroy();
+  });
 }
 
 async function handleProxy(req, res) {
@@ -314,6 +341,32 @@ async function handleProxy(req, res) {
       allowPrivate: config.allowPrivate,
       selfOrigin,
     });
+
+    // Built-in protection, checked before any upstream request is made:
+    // operator blocklist, executable downloads, and ad/tracker
+    // subresources. Document navigations are never tracker-blocked.
+    if (isBlockedDomain(target.hostname, config.blockedDomains)) {
+      stats.blockedDomains += 1;
+      return errorPage(res, 403, 'Blocked by Proxio-X', `“${target.hostname}” is on this Proxio-X instance's blocklist.`, { isDocument });
+    }
+    if (config.blockExecutables && isExecutableDownload(target.href)) {
+      stats.blockedExecutables += 1;
+      return errorPage(
+        res,
+        403,
+        'Executable download blocked',
+        `Proxio-X blocked the download of ${target.pathname}. Executable files (.exe, .msi, .apk, …) are a common malware delivery path. If you trust this site, download the file from a browser instead.`,
+        { isDocument },
+      );
+    }
+    const isDocumentNav =
+      req.headers['sec-fetch-dest'] === 'document' ||
+      (req.method === 'GET' && String(req.headers.accept || '').includes('text/html') && !req.headers['sec-fetch-dest']);
+    if (config.adBlock && isTrackerDomain(target.hostname) && !isDocumentNav) {
+      stats.blockedTrackers += 1;
+      res.setHeader('x-proxio-x-blocked', 'tracker');
+      return res.status(204).end();
+    }
 
     const sessionId = getSessionId(req, res);
     await jar.ensureLoaded(sessionId); // rehydrate from Redis if needed
@@ -407,10 +460,20 @@ async function handleProxy(req, res) {
     // a higher cap because game bundles (webpack main chunks) are large
     // and their import specifiers must be rewritten for lazy chunks.
     const enc = String(upstream.headers['content-encoding'] || '').toLowerCase();
-    const canStream = kind === 'html' && (!enc || enc === 'identity');
+    // A declared non-UTF-8 charset (iso-8859-1, shift_jis, …) needs the
+    // buffered path's charset-aware decodeText; streaming raw bytes
+    // would hand the browser the wrong encoding.
+    const charsetMatch = /charset\s*=\s*["']?([^;\s"']+)/i.exec(contentType);
+    const nonUtf8Charset = Boolean(charsetMatch && !/^utf-?8$/i.test(charsetMatch[1]));
+    const canStream = kind === 'html' && (!enc || enc === 'identity') && !nonUtf8Charset;
     const bufferLimit = kind === 'js' ? config.maxJsRewriteBytes : config.maxRewriteBytes;
-    const declared = parseInt(upstream.headers['content-length'], 10);
-    if (canStream && Number.isFinite(declared) && declared > config.maxRewriteBytes) {
+    // Stream uncompressed HTML immediately instead of buffering the
+    // whole document before sending the first byte. HtmlStreamRewriter
+    // output is byte-identical to the buffered rewrite (covered by
+    // tests/streaming.test.js), so first paint no longer waits for the
+    // full download + rewrite. Compressed bodies still buffer so they
+    // can be decompressed before rewriting.
+    if (canStream) {
       delete outHeaders['content-length'];
       delete outHeaders['content-encoding'];
       streamHtml(res, status, outHeaders, upstream, target.href, req);
@@ -465,7 +528,7 @@ async function handleProxy(req, res) {
       if (streamed) return res.destroy();
       if (!res.headersSent) errorPage(res, 502, 'Connection failed', err.message, { isDocument });
     });
-    upstream.on('end', () => {
+    upstream.on('end', async () => {
       if (streamed || tooBig || res.headersSent || res.writableEnded) return;
       if (tooBig) {
         return errorPage(
@@ -478,7 +541,7 @@ async function handleProxy(req, res) {
       }
       let rewritten;
       try {
-        const decoded = decodeBuffered(Buffer.concat(chunks), upstream.headers['content-encoding']);
+        const decoded = await decodeBuffered(Buffer.concat(chunks), upstream.headers['content-encoding']);
         const text = decodeText(decoded, contentType);
         rewritten = rewriteBody(kind, text, target.href, (u) => proxyUrl(u, req.query.t || ''));
       } catch (err) {
@@ -493,7 +556,7 @@ async function handleProxy(req, res) {
       let payload = rewritten;
       if (/gzip/i.test(String(req.headers['accept-encoding'] || '')) && Buffer.byteLength(rewritten) > 1024) {
         try {
-          payload = zlib.gzipSync(rewritten);
+          payload = await gzipAsync(rewritten);
           outHeaders['content-encoding'] = 'gzip';
           outHeaders['vary'] = 'Accept-Encoding';
         } catch {
@@ -652,4 +715,4 @@ function attachWebSocket(server) {
   });
 }
 
-module.exports = { handleProxy, clearCookies, getSiteData, clearSiteData, attachWebSocket, jar, errorPage };
+module.exports = { handleProxy, clearCookies, getSiteData, clearSiteData, attachWebSocket, jar, errorPage, getStats };
