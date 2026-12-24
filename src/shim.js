@@ -54,6 +54,10 @@ const SHIM = `
     function proxUncached(u, t) {
       var abs = new URL(u, PAGE);
       if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return u;
+      // Verification-provider resources must stay on the user's browser
+      // connection. Routing them through the server proxy changes their
+      // network context and can make legitimate challenge widgets fail.
+      if (isVerificationResource(abs.href)) return abs.href;
       if (abs.origin === location.origin) {
         // A URL built from the proxied page's own address, e.g.
         // new URL('textures/x.png', location.href) or
@@ -85,23 +89,22 @@ const SHIM = `
         return proxUncached(u, t);
       } catch (e) { dbg(e); return u; }
     }
-    // CAPTCHA API scripts (Turnstile, reCAPTCHA) detect themselves by
-    // their real host in the script tag's src and refuse to initialise
-    // when it has been rewritten to /proxy?u=… — which blocks the
-    // site's verification (e.g. bloxd.io's join check). Load those
-    // scripts directly; everything else still goes through the proxy.
-    function isCaptchaScript(u) {
+    // Keep CAPTCHA / anti-abuse provider resources in the real browser.
+    // This includes scripts, challenge frames, and their browser-side API
+    // calls; proxying those requests changes the network context used by
+    // the provider and can break legitimate verification.
+    function isVerificationResource(u) {
       try {
         var abs = new URL(u, PAGE);
         if (abs.protocol !== 'https:') return false;
         if (abs.hostname === 'challenges.cloudflare.com' && abs.pathname.indexOf('/turnstile/') === 0) return true;
         if ((abs.hostname === 'www.google.com' || abs.hostname === 'www.recaptcha.net')
-            && /^\\/recaptcha\\/(api2|enterprise)\\//.test(abs.pathname)) return true;
-        if (abs.hostname === 'www.gstatic.com' && /^\\/recaptcha\\/(releases\\/|api\\.js)/.test(abs.pathname)) return true;
+            && /^\\/recaptcha\\//.test(abs.pathname)) return true;
+        if (abs.hostname === 'www.gstatic.com' && /^\\/recaptcha\\//.test(abs.pathname)) return true;
         return false;
       } catch (e) { return false; }
     }
-    function proxScript(u) { return isCaptchaScript(u) ? u : prox(u); }
+    function proxScript(u) { return isVerificationResource(u) ? new URL(u, PAGE).href : prox(u); }
     function proxWs(u) {
       try {
         if (!u || typeof u !== 'string') return u;
