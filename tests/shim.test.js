@@ -78,6 +78,10 @@ function makeContext() {
     get src() { return this._src; }
     set src(v) { this._src = v; }
   }
+  class FakeIFrameEl extends FakeElement {
+    get src() { return this._src; }
+    set src(v) { this._src = v; }
+  }
   class FakeLinkEl extends FakeElement {
     get href() { return this._href; }
     set href(v) { this._href = v; }
@@ -101,6 +105,7 @@ function makeContext() {
     HTMLImageElement: FakeImageEl,
     HTMLMediaElement: FakeMediaEl,
     HTMLScriptElement: FakeScriptEl,
+    HTMLIFrameElement: FakeIFrameEl,
     HTMLLinkElement: FakeLinkEl,
     HTMLSourceElement: FakeMediaEl,
     WebSocket: FakeWebSocket,
@@ -306,19 +311,31 @@ describe('shim runtime', () => {
     assert.equal(script.getAttribute('type'), 'module');
   });
 
-  it('loads Turnstile / reCAPTCHA scripts directly, not through the proxy', () => {
-    // The game injects these via script.src / setAttribute; proxying
-    // them breaks their host self-detection and the join check.
-    const { sandbox } = makeContext();
+  it('keeps CAPTCHA scripts, frames and browser-side requests direct', async () => {
+    const { sandbox, state } = makeContext();
     const script = new sandbox.HTMLScriptElement();
     script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoaded';
     assert.equal(script.src, 'https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoaded');
     script.setAttribute('src', 'https://www.google.com/recaptcha/api2/api.js?render=explicit');
     assert.equal(script.getAttribute('src'), 'https://www.google.com/recaptcha/api2/api.js?render=explicit');
-    // Normal scripts still go through the proxy.
+
+    const frame = new sandbox.HTMLIFrameElement();
+    frame.src = 'https://challenges.cloudflare.com/turnstile/v0/b/frame';
+    assert.equal(frame.src, 'https://challenges.cloudflare.com/turnstile/v0/b/frame');
+    frame.setAttribute('src', 'https://www.google.com/recaptcha/api2/anchor');
+    assert.equal(frame.getAttribute('src'), 'https://www.google.com/recaptcha/api2/anchor');
+
+    await sandbox.fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify');
+    assert.equal(state.fetchCalls[0][0], 'https://challenges.cloudflare.com/turnstile/v0/siteverify');
+    await sandbox.fetch('https://www.google.com/recaptcha/api2/anchor');
+    assert.equal(state.fetchCalls[1][0], 'https://www.google.com/recaptcha/api2/anchor');
+
+    // Normal site scripts and requests still go through the proxy.
     const other = new sandbox.HTMLScriptElement();
     other.src = '/static/js/main.js';
     assert.equal(decodeProxyUrl(other.src), 'https://example.com/static/js/main.js');
+    await sandbox.fetch('/api/game');
+    assert.equal(decodeProxyUrl(state.fetchCalls[2][0]), 'https://example.com/api/game');
   });
 
   it('module workers get a dynamic-import bootstrap', () => {
