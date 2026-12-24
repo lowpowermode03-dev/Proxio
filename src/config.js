@@ -50,11 +50,6 @@ function strEnv(name, fallback = '') {
   const v = pickEnv(name);
   return v === undefined || v === '' ? fallback : v;
 }
-/** Comma-separated list env var → array of trimmed, non-empty entries. */
-function listEnv(name) {
-  const raw = pickEnv(name);
-  return raw ? raw.split(',').map((s) => s.trim()).filter(Boolean) : [];
-}
 
 const config = {
   port: intEnv('PORT', 3000),
@@ -88,37 +83,6 @@ const config = {
   privacyHeaders: boolEnv('PROXIO_X_PRIVACY_HEADERS', true),
   allowPrivate: boolEnv('PROXIO_X_ALLOW_PRIVATE', false),
   userAgentOverride: strEnv('PROXIO_X_USER_AGENT'),
-  // Egress rotation: without this list, every proxied request leaves
-  // from the server's own IP, which sites flag as a proxy/datacenter.
-  // With a list of upstream proxies (http://, https:// or socks5://
-  // URLs, credentials allowed in the URL), requests round-robin
-  // through them — each request then appears to come from a different
-  // IP. Unset = direct connections only. The target URL is still
-  // SSRF-validated locally first; the upstream proxy performs its own
-  // resolution, so that check becomes best-effort when chaining.
-  upstreamProxies: (() => {
-    const proxies = [];
-    for (const raw of listEnv('PROXIO_X_UPSTREAM_PROXIES')) {
-      try {
-        // socks5h: (remote DNS) is inherent here — we always send the
-        // hostname to the proxy, never resolve it locally.
-        const u = new URL(raw.replace(/^socks5h:/i, 'socks5:'));
-        if (!['http:', 'https:', 'socks5:'].includes(u.protocol) || !u.hostname) {
-          console.warn(`[Proxio-X] WARNING: ignoring invalid upstream proxy ${JSON.stringify(raw)} (want http://, https:// or socks5://host:port).`);
-          continue;
-        }
-        proxies.push(u);
-      } catch {
-        console.warn(`[Proxio-X] WARNING: ignoring invalid upstream proxy ${JSON.stringify(raw)} (want http://, https:// or socks5://host:port).`);
-      }
-    }
-    return proxies;
-  })(),
-  // Optional round-robin User-Agent pool (comma-separated). Off by
-  // default: rotating the UA while session cookies persist can make
-  // bot scores worse on some sites. PROXIO_X_USER_AGENT (a single
-  // fixed UA) wins when set.
-  userAgents: listEnv('PROXIO_X_USER_AGENTS'),
   // Cross-Origin Isolation: when enabled, proxied documents are sent
   // with COOP: same-origin and COEP: require-corp, and every proxied
   // subresource gets Cross-Origin-Resource-Policy: cross-origin, so
