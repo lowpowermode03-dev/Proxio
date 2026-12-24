@@ -74,6 +74,37 @@ function isBlockedIP(ip) {
   return true; // unparseable => block
 }
 
+// Short-TTL cache of *validated* address sets. A proxied page makes
+// dozens of sub-resource requests, and both validateAndResolve and the
+// socket lookup used to resolve DNS twice per request — each lookup
+// costs tens of milliseconds. Only results that passed the range
+// checks are cached, failures are never cached, and every hit re-runs
+// the IP checks so a poisoned entry can never slip through. The TTL
+// bounds any DNS-rebinding window to the same order as a normal
+// resolver cache.
+const DNS_CACHE_TTL_MS = 60_000;
+const DNS_CACHE_MAX = 2000;
+const dnsCache = new Map(); // hostname -> { addresses, expires }
+
+function dnsCacheGet(hostname) {
+  const entry = dnsCache.get(hostname);
+  if (!entry) return null;
+  if (entry.expires <= Date.now()) {
+    dnsCache.delete(hostname);
+    return null;
+  }
+  return entry.addresses;
+}
+
+function dnsCacheSet(hostname, addresses) {
+  if (dnsCache.size >= DNS_CACHE_MAX) dnsCache.clear();
+  dnsCache.set(hostname, { addresses, expires: Date.now() + DNS_CACHE_TTL_MS });
+}
+
+function clearDnsCache() {
+  dnsCache.clear();
+}
+
 /**
  * Resolve a hostname and reject if *any* address is private/reserved.
  * Rejecting on any (not just the first) address reduces DNS-rebinding risk.
@@ -88,6 +119,19 @@ async function resolveAndValidate(hostname, { allowPrivate = false } = {}) {
       throw err;
     }
     return [{ address: hostname, family: fam }];
+  }
+  if (!allowPrivate) {
+    const cached = dnsCacheGet(hostname.toLowerCase());
+    if (cached) {
+      // Re-check every cached address before trusting it.
+      for (const { address } of cached) {
+        if (isBlockedIP(address)) {
+          dnsCache.delete(hostname.toLowerCase());
+          throw new ProxyError(`Blocked: “${hostname}” resolves to a private or reserved address (${address}).`, 403);
+        }
+      }
+      return cached;
+    }
   }
   let addresses;
   try {
@@ -105,6 +149,7 @@ async function resolveAndValidate(hostname, { allowPrivate = false } = {}) {
         );
       }
     }
+    dnsCacheSet(hostname.toLowerCase(), addresses);
   }
   return addresses;
 }
@@ -188,6 +233,7 @@ module.exports = {
   isBlockedIPv4,
   isBlockedIPv6,
   resolveAndValidate,
+  clearDnsCache,
   validatedLookup,
   validateTargetUrl,
   validateAndResolve,

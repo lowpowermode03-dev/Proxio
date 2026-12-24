@@ -316,7 +316,15 @@ function closeTab(id) {
   renderTabs();
   scheduleSaveTabs();
 }
+let lastTabSignature = '';
 function renderTabs() {
+  // Rebuilding the strip (innerHTML + re-attaching every listener)
+  // on each navigation, load event, title update and favicon probe
+  // was the main shell jank. Only rebuild when something visible
+  // actually changed.
+  const signature = tabs.map((t) => [t.id, t.id === activeTabId ? 1 : 0, t.pinned ? 1 : 0, t.loading ? 1 : 0, t.title, t.favicon || ''].join(':')).join('|');
+  if (signature === lastTabSignature) { syncToolbar(); return; }
+  lastTabSignature = signature;
   // Pinned tabs stay at the front (stable within each group).
   const ordered = [...tabs].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
   $('#tabs').innerHTML = ordered.map((t) => `
@@ -690,10 +698,13 @@ function onIframeLoad(tab) {
   }, 60);
 }
 function detectFavicon(tab) {
+  const fav = faviconFor(tab.url);
+  if (!fav || tab.faviconProbedFor === fav) return; // already probed for this URL
+  tab.faviconProbedFor = fav;
   try {
     const img = new Image();
-    img.onload = () => { if (img.naturalWidth > 0) { tab.favicon = faviconFor(tab.url); renderTabs(); } };
-    img.src = faviconFor(tab.url);
+    img.onload = () => { if (img.naturalWidth > 0 && tab.favicon !== fav) { tab.favicon = fav; renderTabs(); } };
+    img.src = fav;
   } catch {}
 }
 function showHome(tab) {
@@ -746,7 +757,7 @@ function homeHtml() {
     <div class="tiles" data-tiles>
       ${visibleShortcuts().map(([name, url], i) => `
         <div class="tile" data-url="${escapeHtml(url)}" tabindex="0" role="link" draggable="true" title="${escapeHtml(name)}" style="animation-delay:${i * 35}ms">
-          <div class="ico"><span class="letter">${escapeHtml(name[0]?.toUpperCase() || '·')}</span><img src="${faviconFor(url)}" alt="" onload="this.naturalWidth>0 && this.parentNode.classList.add('has-img')" onerror="this.remove()"></div>
+          <div class="ico"><span class="letter">${escapeHtml(name[0]?.toUpperCase() || '·')}</span><img src="${faviconFor(url)}" alt="" loading="lazy" decoding="async" onload="this.naturalWidth>0 && this.parentNode.classList.add('has-img')" onerror="this.remove()"></div>
           <div class="name">${escapeHtml(name)}</div>
           <div class="actions">
             <button data-edit-tile aria-label="Edit shortcut">${icon('pencil')}</button>
