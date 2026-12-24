@@ -106,7 +106,7 @@ const BACKGROUNDS = [
 ];
 
 const DEFAULT_SETTINGS = {
-  theme: 'dark', engine: 'duckduckgo', animations: true,
+  theme: 'dark', accent: 'emerald', engine: 'duckduckgo', animations: true,
   history: true, rememberTabs: true, background: 'black',
   backgroundColor: '', backgroundImage: '', gameMode: false,
   forceEnglish: true,
@@ -142,6 +142,7 @@ const FEATURES = [
   ['HTTPS enforcement', 'http:// upgrades to https:// automatically'],
   ['Command palette', 'Ctrl+K to jump to tabs, bookmarks, history and actions'],
   ['Reader view', 'Clean article reading mode for any page'],
+  ['Background tasks', 'Server-side WebSocket & keep-alive tasks that stay online when Proxio-X is closed'],
 ];
 let settings = { ...DEFAULT_SETTINGS };
 try { settings = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('proxio-x.settings') || '{}') }; } catch {}
@@ -188,12 +189,14 @@ function effectiveTheme() {
 }
 function applySettings() {
   document.documentElement.dataset.theme = effectiveTheme();
+  document.documentElement.dataset.accent = settings.accent || 'emerald';
   document.body.classList.toggle('no-animations', !settings.animations);
   gameMode = settings.gameMode === true;
   document.body.classList.toggle('game-mode', gameMode);
   $('#btnGame')?.classList.toggle('on', gameMode);
   $('#btnGame')?.setAttribute('aria-pressed', String(gameMode));
   $$('#themeSeg button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.themeVal === settings.theme)));
+  $$('#accentSeg button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.accentVal === (settings.accent || 'emerald'))));
   $('#setEngine').value = settings.engine;
   $('#setAnimations').checked = settings.animations;
   $('#setForceEnglish').checked = settings.forceEnglish;
@@ -1015,6 +1018,7 @@ function stopLoading() {
 function startProgress(tab) {
   if (tab.id !== activeTabId) return;
   const bar = $('#loadingBar');
+  bar.classList.add('active');
   let pct = 12;
   bar.querySelector('span').style.width = pct + '%';
   clearInterval(tab.progressTimer);
@@ -1025,7 +1029,7 @@ function startProgress(tab) {
 }
 function stopProgress(tab) {
   clearInterval(tab.progressTimer);
-  if (tab.id === activeTabId) $('#loadingBar span').style.width = '0';
+  if (tab.id === activeTabId) { $('#loadingBar').classList.remove('active'); $('#loadingBar span').style.width = '0'; }
 }
 function syncToolbar() {
   const tab = activeTab();
@@ -1114,17 +1118,27 @@ function renderHistory() {
     renderHistory();
   }));
 }
-function openHistory() { $('#historyPanel').hidden = false; renderHistory(); }
-function closeHistory() { $('#historyPanel').hidden = true; }
+/* Drawers are exclusive: opening one closes the others, and the
+   shared scrim shows while any drawer is open. */
+function syncScrim() {
+  const open = !$('#pop').hidden || !$('#historyPanel').hidden || !$('#extPanel').hidden || !$('#taskPanel').hidden;
+  $('#scrim').hidden = !open;
+}
+function closeAllDrawers() { closePop(); closeHistory(); closeExtensions(); closeTasks(); }
+function openHistory() { closePop(); closeExtensions(); closeTasks(); $('#historyPanel').hidden = false; renderHistory(); syncScrim(); }
+function closeHistory() { $('#historyPanel').hidden = true; syncScrim(); }
 
-/* ── Popover & menu ── */
+/* ── Settings drawer & menu ── */
 function openPop() {
+  closeHistory(); closeExtensions(); closeTasks();
   $('#pop').hidden = false;
   $('#penBtn').setAttribute('aria-expanded', 'true');
+  syncScrim();
 }
 function closePop() {
   $('#pop').hidden = true;
   $('#penBtn').setAttribute('aria-expanded', 'false');
+  syncScrim();
 }
 function openMenu() { $('#menu').hidden = false; $('#btnMenu').setAttribute('aria-expanded', 'true'); }
 function closeMenu() { $('#menu').hidden = true; $('#btnMenu').setAttribute('aria-expanded', 'false'); }
@@ -1309,6 +1323,31 @@ function wireEvents() {
   ['keydown', 'keyup', 'keypress'].forEach((type) => document.addEventListener(type, relayKeyEvent, true));
   $('[data-close-history]').addEventListener('click', closeHistory);
   $('[data-close-extensions]').addEventListener('click', closeExtensions);
+  $('[data-close-settings]').addEventListener('click', closePop);
+  $('[data-close-tasks]').addEventListener('click', closeTasks);
+  $('#btnNewTask').addEventListener('click', openTaskDialog);
+  $('#btnOpenTasks').addEventListener('click', openTasks);
+  $('#taskForm').addEventListener('submit', submitTaskDialog);
+  $('#taskCancel').addEventListener('click', () => $('#taskDialog').close());
+  $('#taskViewerClose').addEventListener('click', closeTaskViewer);
+  $('#taskSendForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = $('#taskSendInput');
+    const data = input.value.trim();
+    if (!data || !viewerTaskId) return;
+    try {
+      const res = await fetch(`/api/tasks/${viewerTaskId}/send`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data }),
+      });
+      if (!res.ok) throw new Error('send failed');
+      input.value = '';
+    } catch { toast('Could not send — task may not be connected'); }
+  });
+  $$('#accentSeg button').forEach((b) => b.addEventListener('click', () => {
+    settings.accent = b.dataset.accentVal; saveSettings(); applySettings();
+  }));
+  $('#scrim').addEventListener('click', closeAllDrawers);
   $('#historySearch').addEventListener('input', renderHistory);
   $('#paletteInput').addEventListener('input', () => { paletteIndex = 0; renderPalette(); });
   $('#paletteInput').addEventListener('keydown', (e) => {
@@ -1350,6 +1389,8 @@ function wireEvents() {
     if (action === 'zoom-reset') setZoom(tab, 1);
     if (action === 'download') downloadPage(tab?.url);
     if (action === 'extensions') openExtensions();
+    if (action === 'background-task') openTaskDialog();
+    if (action === 'tasks') openTasks();
     if (action === 'palette') openPalette();
     if (action === 'history') openHistory();
     if (action === 'settings' || action === 'about') openPop();
@@ -1572,8 +1613,8 @@ async function syncSafetyStats() {
 }
 
 /* ── Extensions manager ── */
-function openExtensions() { renderExtensions(); $('#extPanel').hidden = false; }
-function closeExtensions() { $('#extPanel').hidden = true; }
+function openExtensions() { closePop(); closeHistory(); closeTasks(); renderExtensions(); $('#extPanel').hidden = false; syncScrim(); }
+function closeExtensions() { $('#extPanel').hidden = true; syncScrim(); }
 function renderExtensions() {
   const installed = loadExtensions();
   const box = $('#extInstalled');
@@ -1629,6 +1670,163 @@ function importExtensionsFile(file) {
       toast('Extensions imported');
     } catch { toast('Could not import extensions'); }
   }).catch(() => toast('Could not import extensions'));
+}
+
+/* ── Background tasks (server-side; survive closing Proxio-X) ── */
+function loadTaskDefs() { try { return JSON.parse(localStorage.getItem('proxio-x.bgTasks') || '[]'); } catch { return []; } }
+function saveTaskDefs(defs) { try { localStorage.setItem('proxio-x.bgTasks', JSON.stringify(defs)); } catch {} }
+const taskKey = (d) => `${d.type}:${d.url}`;
+async function apiTasks() {
+  const res = await fetch('/api/tasks');
+  if (!res.ok) throw new Error('tasks');
+  return (await res.json()).tasks || [];
+}
+async function createServerTask(def) {
+  const res = await fetch('/api/tasks', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(def),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || 'Could not start task');
+  }
+  return (await res.json()).task;
+}
+function taskStatusText(t) {
+  return { online: 'Online', reconnecting: 'Reconnecting…', connecting: 'Connecting…', offline: 'Offline', unsupported: 'Unsupported' }[t.status] || t.status;
+}
+function syncTaskCounts(tasks) {
+  const running = (tasks || []).filter((t) => ['online', 'reconnecting', 'connecting'].includes(t.status)).length;
+  const badge = $('#bgTaskCount');
+  if (badge) { badge.hidden = running === 0; badge.textContent = String(running); }
+  const hint = $('#taskCount');
+  if (hint) hint.textContent = tasks?.length
+    ? `${tasks.length} background task${tasks.length === 1 ? '' : 's'} · ${running} running`
+    : 'No background tasks running.';
+}
+function renderTasks(tasks) {
+  const list = $('#taskList');
+  if (!list) return;
+  if (!tasks.length) {
+    list.innerHTML = '<p class="empty-note">No background tasks yet. Start one and it will keep running on the server — even when Proxio-X is closed.</p>';
+    return;
+  }
+  list.innerHTML = tasks.map((t) => `
+    <div class="task-item">
+      <span class="task-dot st-${escapeHtml(t.status || 'unknown')}"></span>
+      <div class="task-meta"><b>${escapeHtml(t.name || t.url)}</b>
+        <span>${escapeHtml(t.url)}</span>
+        <span class="task-sub">${taskStatusText(t)}${t.lastSeen ? ` · last activity ${new Date(t.lastSeen).toLocaleTimeString()}` : ''}${t.lastError ? ` · ${escapeHtml(t.lastError)}` : ''}</span>
+      </div>
+      <button class="btn small" data-task-view="${t.id}" type="button">View</button>
+      <button class="btn small danger" data-task-stop="${t.id}" type="button">Stop</button>
+    </div>`).join('');
+  list.querySelectorAll('[data-task-view]').forEach((b) => b.addEventListener('click', () => openTaskViewer(b.dataset.taskView)));
+  list.querySelectorAll('[data-task-stop]').forEach((b) => b.addEventListener('click', async () => {
+    try { await fetch(`/api/tasks/${b.dataset.taskStop}`, { method: 'DELETE' }); } catch {}
+    saveTaskDefs(loadTaskDefs().filter((d) => d.id !== b.dataset.taskStop));
+    toast('Background task stopped');
+    refreshTasks();
+  }));
+}
+async function refreshTasks() {
+  try {
+    const tasks = await apiTasks();
+    renderTasks(tasks);
+    syncTaskCounts(tasks);
+    return tasks;
+  } catch {
+    const defs = loadTaskDefs();
+    renderTasks(defs.map((d) => ({ ...d, id: d.id || taskKey(d), status: 'unknown', messageCount: 0 })));
+    syncTaskCounts(defs.map((d) => ({ ...d, status: 'unknown' })));
+    return null;
+  }
+}
+let taskPollTimer = null;
+function openTasks() {
+  closePop(); closeHistory(); closeExtensions();
+  $('#taskPanel').hidden = false;
+  refreshTasks();
+  clearInterval(taskPollTimer);
+  taskPollTimer = setInterval(refreshTasks, 10_000);
+  syncScrim();
+}
+function closeTasks() {
+  $('#taskPanel').hidden = true;
+  clearInterval(taskPollTimer);
+  syncScrim();
+}
+function openTaskDialog() {
+  const tab = activeTab();
+  const url = tab?.url || '';
+  $('#taskType').value = /^https?:\/\//i.test(url) ? 'ping' : 'ws';
+  $('#taskUrl').value = url;
+  $('#taskName').value = '';
+  $('#taskInterval').value = '60';
+  $('#taskDialog').showModal();
+  setTimeout(() => $('#taskUrl').focus(), 30);
+}
+async function submitTaskDialog(e) {
+  e.preventDefault();
+  const def = {
+    name: $('#taskName').value.trim(),
+    type: $('#taskType').value,
+    url: $('#taskUrl').value.trim(),
+    intervalMs: Math.max(10_000, Math.min(600_000, (Number($('#taskInterval').value) || 60) * 1000)),
+  };
+  if (!def.url) return;
+  try {
+    const task = await createServerTask(def);
+    const defs = loadTaskDefs().filter((d) => taskKey(d) !== taskKey(def));
+    defs.push({ id: task.id, ...def });
+    saveTaskDefs(defs);
+    $('#taskDialog').close();
+    toast(`Background task started — ${task.name}`);
+    refreshTasks();
+  } catch (err) {
+    toast(err.message || 'Could not start task');
+  }
+}
+let viewerTaskId = null;
+let viewerSeq = 0;
+let viewerTimer = null;
+function closeTaskViewer() {
+  clearInterval(viewerTimer);
+  viewerTimer = null;
+  viewerTaskId = null;
+  $('#taskViewer').close();
+}
+async function openTaskViewer(id) {
+  viewerTaskId = id;
+  viewerSeq = 0;
+  $('#taskLog').innerHTML = '';
+  const tasks = await apiTasks().catch(() => []);
+  const t = tasks.find((x) => x.id === id);
+  $('#taskViewerTitle').textContent = t?.name || 'Background task';
+  $('#taskViewerMeta').textContent = t ? `${t.url} · ${taskStatusText(t)}${t.type === 'ws' ? '' : ' · keeps running on the server'}` : '';
+  $('#taskSendForm').style.display = t?.type === 'ws' ? '' : 'none';
+  $('#taskViewer').showModal();
+  const poll = async () => {
+    if (!viewerTaskId) return;
+    try {
+      const res = await fetch(`/api/tasks/${viewerTaskId}/messages?since=${viewerSeq}`);
+      if (!res.ok) return;
+      const { messages } = await res.json();
+      const log = $('#taskLog');
+      for (const m of messages) {
+        viewerSeq = Math.max(viewerSeq, m.seq);
+        const row = document.createElement('div');
+        row.className = `task-log-row dir-${m.dir}`;
+        const time = new Date(m.at).toLocaleTimeString();
+        row.innerHTML = `<span class="task-log-time">${time}</span><span class="task-log-data">${escapeHtml(m.data)}</span>`;
+        log.appendChild(row);
+      }
+      log.scrollTop = log.scrollHeight;
+    } catch {}
+  };
+  poll();
+  clearInterval(viewerTimer);
+  viewerTimer = setInterval(poll, 1_000);
 }
 
 /* ── Command palette (Ctrl+K) ── */
@@ -1759,6 +1957,14 @@ function init() {
     } catch {}
   }
   if (!restored) createTab();
+  // Re-register saved background tasks so they resume on the server
+  // after Proxio-X was closed (the server dedupes by type+URL).
+  (async () => {
+    for (const def of loadTaskDefs()) {
+      try { await createServerTask(def); } catch {}
+    }
+    refreshTasks();
+  })();
   dismissSplash();
 }
 

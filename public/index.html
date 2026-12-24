@@ -6,7 +6,7 @@
   <meta name="description" content="Proxio-X — a proxy-backed browser. Pages load through the Proxio-X server.">
   <title>Proxio-X</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css?v=11">
+  <link rel="stylesheet" href="/styles.css?v=12">
 </head>
 <body>
   <!-- Splash: shown on every load, fades out automatically. -->
@@ -50,6 +50,8 @@
       <symbol id="i-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></symbol>
       <symbol id="i-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
       <symbol id="i-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M19 12l-7 7-7-7"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/></symbol>
     </defs>
   </svg>
 
@@ -93,6 +95,8 @@
         <button data-menu="bookmarks-export" role="menuitem"><svg class="ic"><use href="#i-download"/></svg><span>Export bookmarks</span></button>
         <button data-menu="bookmarks-import" role="menuitem"><svg class="ic"><use href="#i-up"/></svg><span>Import bookmarks</span></button>
         <button data-menu="pin" role="menuitem"><svg class="ic"><use href="#i-pin"/></svg><span>Pin tab</span><kbd>Ctrl+Shift+P</kbd></button>
+        <button data-menu="background-task" role="menuitem"><svg class="ic"><use href="#i-play"/></svg><span>Run in background</span></button>
+        <button data-menu="tasks" role="menuitem"><svg class="ic"><use href="#i-layers"/></svg><span>Background tasks</span><span id="bgTaskCount" class="menu-badge" hidden>0</span></button>
         <button data-menu="fullscreen" role="menuitem"><svg class="ic"><use href="#i-full"/></svg><span>Fullscreen</span><kbd>F11</kbd></button>
         <button data-menu="zoom-in" role="menuitem"><svg class="ic"><use href="#i-search"/></svg><span>Zoom in</span><kbd>Ctrl +</kbd></button>
         <button data-menu="zoom-out" role="menuitem"><svg class="ic"><use href="#i-search"/></svg><span>Zoom out</span><kbd>Ctrl −</kbd></button>
@@ -180,6 +184,12 @@
           <button data-theme-val="dark" role="radio">Dark</button>
           <button data-theme-val="system" role="radio">System</button>
         </div>
+        <h3>Accent</h3>
+        <div class="seg" id="accentSeg" role="radiogroup" aria-label="Accent colour">
+          <button data-accent-val="emerald" role="radio">Emerald</button>
+          <button data-accent-val="amber" role="radio">Amber</button>
+          <button data-accent-val="neutral" role="radio">Neutral</button>
+        </div>
         <h3>Background</h3>
         <div class="swatches" id="bgSwatches"></div>
         <div class="row2">
@@ -242,8 +252,15 @@
       </section>
 
       <section class="settings-section">
+        <h3>Background tasks</h3>
+        <p class="hint" id="taskCount">No background tasks running.</p>
+        <div class="btn-row"><button class="btn" id="btnOpenTasks" type="button">Manage background tasks</button></div>
+        <p class="hint">Tasks run on the server and stay online even when Proxio-X is closed. Stop them from the Background tasks drawer.</p>
+      </section>
+
+      <section class="settings-section">
         <h3>Features</h3>
-        <p class="hint">24 features, built in.</p>
+        <p class="hint">25 features, built in.</p>
         <div id="featureList" class="feature-list"></div>
         <p class="hint">Proxio-X 1.0.0 — “Your Web. Your Freedom.”<br>Pages are fetched and rewritten by the Proxio-X server. Sites with strict anti-bot checks, passkeys, DRM video, or service workers may not work reliably.</p>
       </section>
@@ -295,6 +312,21 @@
     </div>
   </div>
 
+  <!-- Background tasks drawer -->
+  <div id="taskPanel" class="drawer" role="dialog" aria-label="Background tasks" hidden>
+    <div class="drawer-head">
+      <h2>Background tasks</h2>
+      <div class="drawer-head-actions">
+        <button class="btn small" id="btnNewTask" type="button">New task</button>
+        <button class="icon-btn" data-close-tasks aria-label="Close background tasks"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+    </div>
+    <div class="drawer-body">
+      <p class="hint">Tasks run on the Proxio-X server, so they stay online even when this page or the browser tab is closed. They stop only when you stop them here.</p>
+      <div id="taskList"></div>
+    </div>
+  </div>
+
   <!-- Command palette (Ctrl+K) -->
   <div id="palette" class="palette" role="dialog" aria-label="Command palette" hidden>
     <input id="paletteInput" type="text" placeholder="Type a command or search tabs, bookmarks, history…" autocomplete="off" spellcheck="false">
@@ -316,7 +348,44 @@
     </form>
   </dialog>
 
+  <!-- New background task dialog -->
+  <dialog id="taskDialog">
+    <h2>New background task</h2>
+    <form id="taskForm" method="dialog">
+      <label>Name (optional)<input id="taskName" maxlength="64" placeholder="e.g. Game server" autocomplete="off"></label>
+      <label>Type
+        <select id="taskType">
+          <option value="ws">WebSocket (stay connected to a server)</option>
+          <option value="ping">Keep-alive ping (periodically visit a URL)</option>
+        </select>
+      </label>
+      <label>URL<input id="taskUrl" required placeholder="wss://example.com/socket or https://example.com/" autocomplete="off" spellcheck="false"></label>
+      <label>Ping interval (seconds, keep-alive only)<input id="taskInterval" type="number" min="10" max="600" step="10" value="60"></label>
+      <p class="hint">The task runs on the server and stays online when Proxio-X is closed.</p>
+      <div class="row">
+        <button type="button" id="taskCancel">Cancel</button>
+        <button class="primary" id="taskSubmit" type="submit">Start task</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Background task viewer -->
+  <dialog id="taskViewer">
+    <h2 id="taskViewerTitle">Background task</h2>
+    <p class="hint" id="taskViewerMeta"></p>
+    <div id="taskLog" class="task-log" aria-live="polite"></div>
+    <form id="taskSendForm" method="dialog">
+      <div class="row">
+        <input id="taskSendInput" type="text" placeholder="Send a message…" autocomplete="off" spellcheck="false" style="flex:1">
+        <button class="primary" id="taskSendBtn" type="submit">Send</button>
+      </div>
+    </form>
+    <div class="row" style="justify-content:flex-end;margin-top:10px">
+      <button id="taskViewerClose">Close</button>
+    </div>
+  </dialog>
+
   <div id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=11"></script>
+  <script src="/app.js?v=12"></script>
 </body>
 </html>
