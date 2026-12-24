@@ -29,44 +29,19 @@ Optional environment variables (see `.env.example`):
 > The app listens on `process.env.PORT`, which Render sets. Do not
 > hard-code a port.
 
-## 2. Keep it awake with a Cloudflare Worker
+## 2. Keep it awake (your existing Cloudflare Worker)
 
-Cloudflare Workers have no persistent loop, so the keep-alive uses a
-**Cron Trigger** (scheduled event), not `setInterval`. The ready-made
-Worker is in `workers/keep-alive.js`.
+Cloudflare Workers have no persistent loop, so the keep-alive needs a
+**Cron Trigger** (scheduled event), not `setInterval`. Point your
+existing Worker at:
 
-Dashboard steps (works from a phone — no CLI, no payment method):
+- **Cron trigger:** `*/10 * * * *` (every 10 minutes — Render spins
+  down after ~15 minutes of inactivity)
+- **Ping target:** `https://<your-render-host>/api/health`
 
-1. Cloudflare dashboard → **Workers & Pages** → **Create** → **Worker**.
-2. Name it (e.g. `proxio-x-keepalive`) → **Deploy**.
-3. **Edit code** → paste the contents of `workers/keep-alive.js` →
-   **Deploy** again.
-4. **Settings → Triggers → Cron Triggers → Add trigger**:
-   `*/10 * * * *` (every 10 minutes).
-5. **Settings → Variables and Secrets** → add
-   `HEALTH_URL` = `https://<your-render-host>/api/health`
-   (e.g. `https://proxio-x-xxxx.onrender.com/api/health`).
-6. Test manually: visit the Worker's URL — it pings once and shows
-   the HTTP status.
-
-CLI alternative (`npx wrangler`):
-
-```toml
-# workers/wrangler.toml
-name = "proxio-x-keepalive"
-main = "keep-alive.js"
-compatibility_date = "2024-12-01"
-
-[vars]
-HEALTH_URL = "https://proxio-x-xxxx.onrender.com/api/health"
-
-[triggers]
-crons = ["*/10 * * * *"]
-```
-
-```sh
-cd workers && npx wrangler deploy
-```
+A `scheduled` handler that does `fetch(env.HEALTH_URL)` (or the URL
+directly) is enough. Test manually by visiting the Worker's URL or
+checking its logs after a trigger fires.
 
 ## Honest trade-offs
 

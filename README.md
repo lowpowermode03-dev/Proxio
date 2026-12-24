@@ -209,9 +209,8 @@ single instance, or front multiple instances with shared auth.
 
 **Render (free, always-on):** import the repo as a Blueprint — `render.yaml`
 pre-fills build/start/health-check. Free services spin down after ~15 idle
-minutes; `workers/keep-alive.js` (a Cloudflare Worker cron pinging
-`/api/health` every 10 minutes) keeps it awake. Full guide in
-`docs/RENDER.md`.
+minutes; a Cloudflare Worker cron pinging `/api/health` every 10 minutes
+keeps it awake. Full guide in `docs/RENDER.md`.
 
 **Vercel:** `api/index.js` exposes the Express app as a serverless function
 for HTTP browsing, but serverless platforms time out long requests, do not
