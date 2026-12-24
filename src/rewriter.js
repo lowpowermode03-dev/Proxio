@@ -69,14 +69,14 @@ const ATTR_NAMES = 'href|src|action|poster|data|cite|background|formaction|longd
 // flows (e.g. bloxd.io's join check). Leave those script URLs direct:
 // the widget then runs exactly as it would on the site itself. Only
 // `src` is exempted — other attributes on the same hosts stay proxied.
-function isCaptchaScriptUrl(ref, baseUrl) {
+function isVerificationResourceUrl(ref, baseUrl) {
   let resolved;
   try { resolved = new URL(ref, baseUrl); } catch { return false; }
   if (resolved.protocol !== 'https:') return false;
   if (resolved.hostname === 'challenges.cloudflare.com' && resolved.pathname.startsWith('/turnstile/')) return true;
   if ((resolved.hostname === 'www.google.com' || resolved.hostname === 'www.recaptcha.net')
-      && /^\/recaptcha\/(api2|enterprise)\//.test(resolved.pathname)) return true;
-  if (resolved.hostname === 'www.gstatic.com' && /^\/recaptcha\/(releases\/|api\.js)/.test(resolved.pathname)) return true;
+      && resolved.pathname.startsWith('/recaptcha/')) return true;
+  if (resolved.hostname === 'www.gstatic.com' && resolved.pathname.startsWith('/recaptcha/')) return true;
   return false;
 }
 
@@ -85,8 +85,7 @@ function rewriteAttrRefs(text, baseUrl, makeProxyUrl) {
   out = out.replace(
     new RegExp(`(\\b(?:${ATTR_NAMES})\\s*=\\s*)(["'])([^"']*)\\2`, 'gi'),
     (m, prefix, q, ref) => {
-      const attr = /^([a-z-]+)/i.exec(prefix)?.[1].toLowerCase();
-      if (attr === 'src' && isCaptchaScriptUrl(ref, baseUrl)) return `${prefix}${q}${ref}${q}`;
+      if (isVerificationResourceUrl(ref, baseUrl)) return `${prefix}${q}${ref}${q}`;
       return `${prefix}${q}${rewriteRef(baseUrl, ref, makeProxyUrl)}${q}`;
     },
   );
@@ -95,8 +94,7 @@ function rewriteAttrRefs(text, baseUrl, makeProxyUrl) {
   out = out.replace(
     new RegExp(`(\\b(?:${ATTR_NAMES})\\s*=\\s*)([^\\s"'${bt}]+)`, 'gi'),
     (m, prefix, ref) => {
-      const attr = /^([a-z-]+)/i.exec(prefix)?.[1].toLowerCase();
-      if (attr === 'src' && isCaptchaScriptUrl(ref, baseUrl)) return `${prefix}${ref}`;
+      if (isVerificationResourceUrl(ref, baseUrl)) return `${prefix}${ref}`;
       return `${prefix}${rewriteRef(baseUrl, ref, makeProxyUrl)}`;
     },
   );
