@@ -217,6 +217,7 @@ const SHIM = `
       if (window.HTMLMediaElement) overrideProp(window.HTMLMediaElement.prototype, 'src', prox);
       if (window.HTMLSourceElement) overrideProp(window.HTMLSourceElement.prototype, 'src', prox);
       if (window.HTMLScriptElement) overrideProp(window.HTMLScriptElement.prototype, 'src', proxScript);
+      if (window.HTMLIFrameElement) overrideProp(window.HTMLIFrameElement.prototype, 'src', prox);
       if (window.HTMLLinkElement) overrideProp(window.HTMLLinkElement.prototype, 'href', prox);
     } catch (e) { dbg(e); }
 
