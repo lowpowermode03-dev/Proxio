@@ -62,13 +62,11 @@ function rewriteSrcset(srcset, base, makeProxyUrl = proxyUrl) {
 const ATTR_NAMES = 'href|src|action|poster|data|cite|background|formaction|longdesc';
 
 /** Rewrite quoted / unquoted URL attributes in a markup fragment. */
-// CAPTCHA providers self-detect their API script by scanning the DOM
-// for a <script src> whose URL is their real host. Rewriting it to
-// /proxy?u=… makes Turnstile/reCAPTCHA refuse to initialise ("Could
-// not find … valid script tag"), which breaks site verification
-// flows (e.g. bloxd.io's join check). Leave those script URLs direct:
-// the widget then runs exactly as it would on the site itself. Only
-// `src` is exempted — other attributes on the same hosts stay proxied.
+// CAPTCHA providers expect their scripts, frames, and browser-side
+// verification requests to use the provider's real origin. Rewriting
+// these URLs through /proxy changes the request context and can break
+// legitimate verification widgets. Keep known provider resources direct;
+// unrelated site traffic continues through the normal proxy.
 function isVerificationResourceUrl(ref, baseUrl) {
   let resolved;
   try { resolved = new URL(ref, baseUrl); } catch { return false; }
