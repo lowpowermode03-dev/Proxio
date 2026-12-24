@@ -1,3 +1,5 @@
+<p align="center"><img src="public/logo.png" width="96" height="96" alt="Proxio-X logo"></p>
+
 # ◈ Proxio-X — Your Web. Your Freedom.
 
 A modern, proxy-backed web browser that runs inside your browser. Proxio-X is
