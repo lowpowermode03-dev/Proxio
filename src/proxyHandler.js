@@ -44,7 +44,7 @@ const HOP_BY_HOP = new Set([
 ]);
 
 function getSessionId(req, res) {
-  const match = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_sid=([^;]+)/);
+  const match = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_x_sid=([^;]+)/);
   if (match) {
     try {
       return decodeURIComponent(match[1]);
@@ -54,7 +54,7 @@ function getSessionId(req, res) {
   }
   const id = crypto.randomBytes(16).toString('hex');
   const secure = req.secure || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
-  res.setHeader('Set-Cookie', `proxio_sid=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 3600}${secure}`);
+  res.setHeader('Set-Cookie', `proxio_x_sid=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 3600}${secure}`);
   return id;
 }
 
@@ -77,17 +77,17 @@ function decodeTarget(req) {
 
 function checkAccessToken(req) {
   if (!config.accessToken) return;
-  const supplied = req.query.t || req.headers['x-proxio-token'];
+  const supplied = req.query.t || req.headers['x-proxio-x-token'];
   if (supplied !== config.accessToken) {
     throw new ProxyError(
-      'This Proxio instance requires an access token. Open it with ?t=<your token> once.',
+      'This Proxio-X instance requires an access token. Open it with ?t=<your token> once.',
       403,
     );
   }
 }
 
 function unproxyHeaderValue(value) {
-  // Referer / Origin sent by the proxied page points at the Proxio origin.
+  // Referer / Origin sent by the proxied page points at the Proxio-X origin.
   // Map /proxy?u=… values back to the real origin so upstream sites see a
   // plausible referer instead of the proxy.
   if (!value || typeof value !== 'string') return value;
@@ -105,9 +105,9 @@ function isSelfUrl(value, selfOrigin) {
 }
 
 function shouldForceEnglish(req) {
-  // The UI toggle writes a `proxio_lang` cookie on the Proxio origin;
+  // The UI toggle writes a `proxio_x_lang` cookie on the Proxio-X origin;
   // it wins over the server default so each browser can opt out.
-  const match = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_lang=([^;]+)/);
+  const match = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_x_lang=([^;]+)/);
   if (match) {
     try {
       return decodeURIComponent(match[1]) !== 'auto';
@@ -125,7 +125,7 @@ function buildUpstreamHeaders(req, target, selfOrigin) {
     if (HOP_BY_HOP.has(lower) || lower.startsWith('sec-fetch-') || lower === 'accept-encoding') continue;
     if (lower === 'referer' || lower === 'origin') {
       const unproxied = unproxyHeaderValue(value);
-      // A bare Proxio-origin referer/origin is not the real page: drop it
+      // A bare Proxio-X-origin referer/origin is not the real page: drop it
       // rather than leak the proxy origin to the upstream (sign-in flows
       // commonly reject mismatched Origin). A real external referer is kept.
       if (unproxied && !isSelfUrl(unproxied, selfOrigin)) headers[key] = unproxied;
@@ -214,7 +214,7 @@ function errorPage(res, status, title, message, { isDocument = true } = {}) {
   // Plain, browser-like error page (Chrome-style: icon, heading, reason, retry).
   res.status(status).type('text/html').send(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title} — Proxio</title>
+<title>${title} — Proxio-X</title>
 <style>
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:#202124;color:#E8EAED;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:24px}
 .wrap{max-width:520px;text-align:center}
@@ -341,7 +341,7 @@ async function handleProxy(req, res) {
       }
       // 303 (and 301/302 for POST) must switch to GET in the browser.
       const nextUrl = proxyUrl(next.href, req.query.t || '');
-      res.writeHead(status, { location: nextUrl, 'x-proxio-proxy': '1' });
+      res.writeHead(status, { location: nextUrl, 'x-proxio-x-proxy': '1' });
       return res.end();
     }
 
@@ -354,7 +354,7 @@ async function handleProxy(req, res) {
     const shouldBuffer = kind !== null && methodMayHaveBody(req.method) && !noBodyStatus;
 
     // Clean response headers: drop framing/CSP so proxied documents can be
-    // displayed inside Proxio (the user explicitly navigated here), drop
+    // displayed inside Proxio-X (the user explicitly navigated here), drop
     // set-cookie (handled server-side), and hop-by-hop headers.
     const outHeaders = {};
     for (const [key, value] of Object.entries(upstream.headers)) {
@@ -372,13 +372,13 @@ async function handleProxy(req, res) {
       }
       outHeaders[key] = value;
     }
-    outHeaders['x-proxio-proxy'] = '1';
-    outHeaders['x-proxio-origin'] = target.origin;
-    outHeaders['x-proxio-final-url'] = target.href;
+    outHeaders['x-proxio-x-proxy'] = '1';
+    outHeaders['x-proxio-x-origin'] = target.origin;
+    outHeaders['x-proxio-x-final-url'] = target.href;
 
-    // Cross-Origin Isolation (opt-in via PROXIO_CROSS_ORIGIN_ISOLATION):
+    // Cross-Origin Isolation (opt-in via PROXIO_X_CROSS_ORIGIN_ISOLATION):
     // upstream COOP/COEP/CORP were stripped above so proxied pages can
-    // render at all. When enabled, Proxio substitutes its own isolation
+    // render at all. When enabled, Proxio-X substitutes its own isolation
     // policy instead: documents get COOP same-origin + COEP require-corp
     // (enabling SharedArrayBuffer / multithreaded WebGPU), and every
     // response — documents and subresources alike — gets CORP
@@ -472,7 +472,7 @@ async function handleProxy(req, res) {
           res,
           502,
           'Page too large to rewrite',
-          `This response exceeds Proxio's ${Math.round(bufferLimit / 1024 / 1024)} MB rewrite limit.`,
+          `This response exceeds Proxio-X's ${Math.round(bufferLimit / 1024 / 1024)} MB rewrite limit.`,
           { isDocument },
         );
       }
@@ -506,7 +506,7 @@ async function handleProxy(req, res) {
   } catch (err) {
     if (res.headersSent) return res.destroy();
     if (err instanceof ProxyError) {
-      return errorPage(res, err.status, err.status >= 500 ? 'Could not load page' : 'Blocked by Proxio', err.message, { isDocument });
+      return errorPage(res, err.status, err.status >= 500 ? 'Could not load page' : 'Blocked by Proxio-X', err.message, { isDocument });
     }
     // Structured, redacted: never log request/response fragments raw.
     // Deliberately no target URL — query strings can carry auth tokens.
@@ -520,7 +520,7 @@ function methodMayHaveBody(method) {
 }
 
 function clearCookies(req, res) {
-  const match = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_sid=([^;]+)/);
+  const match = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_x_sid=([^;]+)/);
   if (match) {
     try {
       jar.clearSession(decodeURIComponent(match[1]));
@@ -544,7 +544,7 @@ function normalizeHost(value) {
 }
 
 function sessionIdFromCookie(req) {
-  const match = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_sid=([^;]+)/);
+  const match = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_x_sid=([^;]+)/);
   if (!match) return null;
   try {
     return decodeURIComponent(match[1]);
@@ -609,9 +609,9 @@ function attachWebSocket(server) {
       const handshakeTimeout = setTimeout(() => upstreamSocket.destroy(), config.timeoutMs);
 
       // Give the upstream the target's cookies (server-side jar), not the
-      // browser's proxio_sid, and present the target origin like a real
+      // browser's proxio_x_sid, and present the target origin like a real
       // browser connecting to the site directly.
-      const sidMatch = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_sid=([^;]+)/);
+      const sidMatch = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_x_sid=([^;]+)/);
       const wsCookie = sidMatch
         ? jar.getHeader(decodeURIComponent(sidMatch[1]), wsUrl.hostname, wsUrl.pathname, isSecure)
         : undefined;

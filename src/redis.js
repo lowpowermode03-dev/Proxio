@@ -5,12 +5,12 @@ const tls = require('node:tls');
 const { log } = require('./logger');
 
 /**
- * Minimal RESP2 client — just enough for Proxio's rate limiter and
+ * Minimal RESP2 client — just enough for Proxio-X's rate limiter and
  * cookie store (PING, INCR, PEXPIRE, EXPIRE, HSET, HGETALL, DEL, SET,
  * GET). No dependency; speaks the wire protocol directly.
  *
  * This is intentionally tiny and single-connection. A Redis failure
- * must never take Proxio down: callers fall back to in-memory state
+ * must never take Proxio-X down: callers fall back to in-memory state
  * when `isAvailable()` is false or a command rejects.
  */
 class RedisClient {

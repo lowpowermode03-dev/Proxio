@@ -17,8 +17,8 @@ const { ProxyError, validatedLookup, validateAndResolve } = require('./ssrf');
 const { createZip } = require('./zip');
 const { fromBase64Url } = require('./rewriter');
 
-const MAX_FILES = intEnv('PROXIO_DOWNLOAD_MAX_FILES', 200);
-const MAX_TOTAL_BYTES = intEnv('PROXIO_DOWNLOAD_MAX_BYTES', 50 * 1024 * 1024);
+const MAX_FILES = intEnv('PROXIO_X_DOWNLOAD_MAX_FILES', 200);
+const MAX_TOTAL_BYTES = intEnv('PROXIO_X_DOWNLOAD_MAX_BYTES', 50 * 1024 * 1024);
 const CONCURRENCY = 6;
 
 function intEnv(name, fallback) {
@@ -54,7 +54,7 @@ function fetchRaw(targetUrl, { method = 'GET', maxBytes = MAX_TOTAL_BYTES } = {}
         method,
         headers: {
           host: target.host,
-          'user-agent': config.userAgentOverride || 'Mozilla/5.0 (compatible; Proxio/1.0)',
+          'user-agent': config.userAgentOverride || 'Mozilla/5.0 (compatible; Proxio-X/1.0)',
           'accept-encoding': 'identity',
           'accept': '*/*',
         },
@@ -311,7 +311,7 @@ async function buildDownloadZip(decodedTarget, selfOrigin, onProgress = () => {}
 async function handleDownload(req, res) {
   try {
     if (config.accessToken && req.query.t !== config.accessToken) {
-      return res.status(403).json({ error: 'This Proxio instance requires an access token (?t=…).' });
+      return res.status(403).json({ error: 'This Proxio-X instance requires an access token (?t=…).' });
     }
     const raw = decodeTarget(req);
     const selfOrigin = `${req.protocol}://${req.get('host')}`;
@@ -319,14 +319,14 @@ async function handleDownload(req, res) {
     res.set({
       'Content-Type': 'application/zip',
       'Content-Disposition': `attachment; filename="${filename}"`,
-      'X-Proxio-Downloaded-Files': String(filesCount),
-      'X-Proxio-Proxy': '1',
+      'X-Proxio-X-Downloaded-Files': String(filesCount),
+      'X-Proxio-X-Proxy': '1',
     });
     res.end(zip);
   } catch (err) {
     if (res.headersSent) return res.destroy();
     if (err instanceof ProxyError) return res.status(err.status).json({ error: err.message });
-    console.error('[Proxio] download error:', err.message || err);
+    console.error('[Proxio-X] download error:', err.message || err);
     return res.status(502).json({ error: err.message || 'Download failed.' });
   }
 }
@@ -354,9 +354,9 @@ function pruneJobs() {
 function startDownloadJob(req, res) {
   try {
     if (config.accessToken) {
-      const supplied = req.query.t || req.headers['x-proxio-token'];
+      const supplied = req.query.t || req.headers['x-proxio-x-token'];
       if (supplied !== config.accessToken) {
-        return res.status(403).json({ error: 'This Proxio instance requires an access token (?t=…).' });
+        return res.status(403).json({ error: 'This Proxio-X instance requires an access token (?t=…).' });
       }
     }
     const body = req.body || {};
@@ -408,7 +408,7 @@ function startDownloadJob(req, res) {
     );
     return res.status(202).json({ id });
   } catch (err) {
-    console.error('[Proxio] download job error:', err.message || err);
+    console.error('[Proxio-X] download job error:', err.message || err);
     return res.status(502).json({ error: err.message || 'Download failed.' });
   }
 }
@@ -436,8 +436,8 @@ function downloadJobFile(req, res) {
   res.set({
     'Content-Type': 'application/zip',
     'Content-Disposition': `attachment; filename="${job.filename}"`,
-    'X-Proxio-Downloaded-Files': String(job.filesCount),
-    'X-Proxio-Proxy': '1',
+    'X-Proxio-X-Downloaded-Files': String(job.filesCount),
+    'X-Proxio-X-Proxy': '1',
   });
   res.end(job.zip);
 }

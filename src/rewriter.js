@@ -62,17 +62,43 @@ function rewriteSrcset(srcset, base, makeProxyUrl = proxyUrl) {
 const ATTR_NAMES = 'href|src|action|poster|data|cite|background|formaction|longdesc';
 
 /** Rewrite quoted / unquoted URL attributes in a markup fragment. */
+// CAPTCHA providers self-detect their API script by scanning the DOM
+// for a <script src> whose URL is their real host. Rewriting it to
+// /proxy?u=… makes Turnstile/reCAPTCHA refuse to initialise ("Could
+// not find … valid script tag"), which breaks site verification
+// flows (e.g. bloxd.io's join check). Leave those script URLs direct:
+// the widget then runs exactly as it would on the site itself. Only
+// `src` is exempted — other attributes on the same hosts stay proxied.
+function isCaptchaScriptUrl(ref, baseUrl) {
+  let resolved;
+  try { resolved = new URL(ref, baseUrl); } catch { return false; }
+  if (resolved.protocol !== 'https:') return false;
+  if (resolved.hostname === 'challenges.cloudflare.com' && resolved.pathname.startsWith('/turnstile/')) return true;
+  if ((resolved.hostname === 'www.google.com' || resolved.hostname === 'www.recaptcha.net')
+      && /^\/recaptcha\/(api2|enterprise)\//.test(resolved.pathname)) return true;
+  if (resolved.hostname === 'www.gstatic.com' && /^\/recaptcha\/(releases\/|api\.js)/.test(resolved.pathname)) return true;
+  return false;
+}
+
 function rewriteAttrRefs(text, baseUrl, makeProxyUrl) {
   let out = text;
   out = out.replace(
     new RegExp(`(\\b(?:${ATTR_NAMES})\\s*=\\s*)(["'])([^"']*)\\2`, 'gi'),
-    (m, prefix, q, ref) => `${prefix}${q}${rewriteRef(baseUrl, ref, makeProxyUrl)}${q}`,
+    (m, prefix, q, ref) => {
+      const attr = /^([a-z-]+)/i.exec(prefix)?.[1].toLowerCase();
+      if (attr === 'src' && isCaptchaScriptUrl(ref, baseUrl)) return `${prefix}${q}${ref}${q}`;
+      return `${prefix}${q}${rewriteRef(baseUrl, ref, makeProxyUrl)}${q}`;
+    },
   );
   // Unquoted URL attributes
   const bt = String.fromCharCode(96); // backtick, kept out of the template literal
   out = out.replace(
     new RegExp(`(\\b(?:${ATTR_NAMES})\\s*=\\s*)([^\\s"'${bt}]+)`, 'gi'),
-    (m, prefix, ref) => `${prefix}${rewriteRef(baseUrl, ref, makeProxyUrl)}`,
+    (m, prefix, ref) => {
+      const attr = /^([a-z-]+)/i.exec(prefix)?.[1].toLowerCase();
+      if (attr === 'src' && isCaptchaScriptUrl(ref, baseUrl)) return `${prefix}${ref}`;
+      return `${prefix}${rewriteRef(baseUrl, ref, makeProxyUrl)}`;
+    },
   );
   return out;
 }
@@ -119,13 +145,13 @@ function rewriteHtml(html, baseUrl, makeProxyUrl = proxyUrl, opts = {}) {
   let out = String(html);
 
   // A <base> element would make the browser resolve relative URLs against
-  // the Proxio origin. Remove it; we rewrite relative refs against the
+  // the Proxio-X origin. Remove it; we rewrite relative refs against the
   // original page URL server-side instead.
   out = out.replace(/<base\b[^>]*>/gi, '');
 
   // Import maps: rewrite the URL *values* inside the JSON so
   // "three" -> "https://cdn/…/three.module.js" resolves through the
-  // proxy instead of the Proxio origin. Keys are bare specifiers and
+  // proxy instead of the Proxio-X origin. Keys are bare specifiers and
   // are left alone; nested `scopes` objects are walked too.
   out = out.replace(
     /<script\b[^>]*type\s*=\s*["']importmap["'][^>]*>([\s\S]*?)<\/script\s*>/gi,
@@ -178,7 +204,7 @@ function rewriteHtml(html, baseUrl, makeProxyUrl = proxyUrl, opts = {}) {
   // for SVG (no <head>, often an XML prolog — prepending scripts breaks
   // the document; SVG needs no fetch/XHR routing anyway).
   if (opts.injectShim !== false) {
-    const marker = `<script>window.__PROXIO_ORIGIN__=${JSON.stringify(new URL(baseUrl).origin)};window.__PROXIO_PAGE_URL__=${JSON.stringify(baseUrl)};</script><script>${SHIM}</script>`;
+    const marker = `<script>window.__PROXIO_X_ORIGIN__=${JSON.stringify(new URL(baseUrl).origin)};window.__PROXIO_X_PAGE_URL__=${JSON.stringify(baseUrl)};</script><script>${SHIM}</script>`;
     if (/<head\b[^>]*>/i.test(out)) {
       out = out.replace(/<head\b[^>]*>/i, (head) => head + marker);
     } else if (/<html\b[^>]*>/i.test(out)) {
@@ -247,7 +273,7 @@ class HtmlStreamRewriter {
     if (!this.shimPending || !isOpening) return null;
     const name = tag.slice(1).match(/^[a-zA-Z][a-zA-Z0-9-]*/)?.[0].toLowerCase();
     if (!name || name.startsWith('!') || name.startsWith('?')) return null;
-    const marker = `<script>window.__PROXIO_ORIGIN__=${JSON.stringify(new URL(this.base).origin)};window.__PROXIO_PAGE_URL__=${JSON.stringify(this.base)};</script><script>${SHIM}</script>`;
+    const marker = `<script>window.__PROXIO_X_ORIGIN__=${JSON.stringify(new URL(this.base).origin)};window.__PROXIO_X_PAGE_URL__=${JSON.stringify(this.base)};</script><script>${SHIM}</script>`;
     if (name === 'head') {
       this.shimPending = false;
       return { mode: 'after', marker };
@@ -390,7 +416,7 @@ class HtmlStreamRewriter {
     if (this.shimPending) {
       // No <head>/<html> and no other opening tag ever arrived (or a
       // bare fragment): prepend the shim markers to whatever we have.
-      const marker = `<script>window.__PROXIO_ORIGIN__=${JSON.stringify(new URL(this.base).origin)};window.__PROXIO_PAGE_URL__=${JSON.stringify(this.base)};</script><script>${SHIM}</script>`;
+      const marker = `<script>window.__PROXIO_X_ORIGIN__=${JSON.stringify(new URL(this.base).origin)};window.__PROXIO_X_PAGE_URL__=${JSON.stringify(this.base)};</script><script>${SHIM}</script>`;
       return marker + this._flushHeld() + rest;
     }
     return this._flushHeld() + rest;
@@ -484,7 +510,7 @@ function rewriteJsImports(js, baseUrl, makeProxyUrl = proxyUrl) {
   // cannot catch them — the browser then resolves them against the
   // /proxy URL and gets the SPA fallback HTML instead of JS. Every
   // import(...) argument is therefore wrapped in
-  // __proxioImport("<this bundle's target URL>", <expr>), which the
+  // __proxioXImport("<this bundle's target URL>", <expr>), which the
   // shim resolves against the baked-in base and proxies. Static
   // `from` / bare `import 'x'` literals are still rewritten directly.
   let importArg = null; // non-null while capturing an import(...) argument
@@ -626,7 +652,7 @@ function rewriteJsImports(js, baseUrl, makeProxyUrl = proxyUrl) {
           // Begin capturing: emit the wrapper prefix now (the `import`
           // word itself was already emitted), the argument (and its
           // closing paren) when the call closes.
-          out += '(__proxioImport(' + JSON.stringify(baseUrl) + ', ';
+          out += '(__proxioXImport(' + JSON.stringify(baseUrl) + ', ';
           importArg = '';
           importDepth = 1;
           lastWord = '';

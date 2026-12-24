@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * Server-side cookie jar, keyed by Proxio session (proxio_sid cookie) and
+ * Server-side cookie jar, keyed by Proxio-X session (proxio_x_sid cookie) and
  * then by cookie domain.
  *
- * Why server-side? Proxied pages all share the Proxio origin in the
+ * Why server-side? Proxied pages all share the Proxio-X origin in the
  * browser, so browser cookies would collide between every site (one
  * cookie name from example.com would overwrite example.net). Keeping
  * jars server-side keeps each domain's cookies isolated — the same
@@ -22,17 +22,17 @@
  *  - A cookie whose Domain does not cover the setting host is dropped.
  *
  * Persistence is opt-in: by default the jar is in-memory and restarting
- * Proxio clears sessions. PROXIO_COOKIE_STORE=sqlite keeps a local
- * write-through file; =redis (with PROXIO_REDIS_URL) shares the jar
+ * Proxio-X clears sessions. PROXIO_X_COOKIE_STORE=sqlite keeps a local
+ * write-through file; =redis (with PROXIO_X_REDIS_URL) shares the jar
  * across instances. Cookie values are never logged.
  */
 
 const MAX_COOKIES_PER_DOMAIN = 100;
-const SESSION_TTL_SEC = 30 * 24 * 3600; // matches the proxio_sid cookie Max-Age
+const SESSION_TTL_SEC = 30 * 24 * 3600; // matches the proxio_x_sid cookie Max-Age
 
 function warnFallback(msg, err) {
   try {
-    console.warn(`[Proxio] ${msg}`, err ? (err.code || err.message || String(err)) : '');
+    console.warn(`[Proxio-X] ${msg}`, err ? (err.code || err.message || String(err)) : '');
   } catch {}
 }
 
@@ -111,7 +111,7 @@ class CookieJar {
    * @param {'memory'|'sqlite'|'redis'} [opts.store] persistence backend
    * @param {string} [opts.path] SQLite file (store: 'sqlite')
    * @param {object} [opts.redis] RedisClient (store: 'redis')
-   * Default is in-memory: restarting Proxio clears sessions, exactly as
+   * Default is in-memory: restarting Proxio-X clears sessions, exactly as
    * documented. 'sqlite' loads every stored cookie at boot and writes
    * through on every change; 'redis' loads a session lazily on first
    * use and writes through, so the jar survives restarts and is shared
@@ -120,7 +120,7 @@ class CookieJar {
   constructor(opts = {}) {
     this.store = opts.store || 'memory';
     if (!['memory', 'sqlite', 'redis'].includes(this.store)) {
-      warnFallback(`Unknown PROXIO_COOKIE_STORE=${JSON.stringify(this.store)}; using 'memory'.`);
+      warnFallback(`Unknown PROXIO_X_COOKIE_STORE=${JSON.stringify(this.store)}; using 'memory'.`);
       this.store = 'memory';
     }
     this.sessions = new Map(); // sessionId -> Map(domain -> Map("name\npath" -> cookie))
@@ -129,7 +129,7 @@ class CookieJar {
     this.redis = opts.redis || null;
     if (this.store === 'sqlite') this._openSqlite(opts.path);
     if (this.store === 'redis' && !this.redis) {
-      warnFallback('PROXIO_COOKIE_STORE=redis but no Redis client; using the in-memory cookie jar.');
+      warnFallback('PROXIO_X_COOKIE_STORE=redis but no Redis client; using the in-memory cookie jar.');
       this.store = 'memory';
     }
   }
@@ -141,16 +141,16 @@ class CookieJar {
       const { DatabaseSync } = require('node:sqlite');
       const fs = require('node:fs');
       const path = require('node:path');
-      const resolved = path.resolve(filePath || './data/proxio-cookies.db');
+      const resolved = path.resolve(filePath || './data/proxio-x-cookies.db');
       fs.mkdirSync(path.dirname(resolved), { recursive: true });
       this.db = new DatabaseSync(resolved);
       this.db.exec(
-        'CREATE TABLE IF NOT EXISTS proxio_cookies (' +
+        'CREATE TABLE IF NOT EXISTS proxio_x_cookies (' +
           'session_id TEXT NOT NULL, domain TEXT NOT NULL, cookie_key TEXT NOT NULL, ' +
           'data TEXT NOT NULL, PRIMARY KEY (session_id, domain, cookie_key))',
       );
       const rows = this.db
-        .prepare('SELECT session_id, domain, cookie_key, data FROM proxio_cookies')
+        .prepare('SELECT session_id, domain, cookie_key, data FROM proxio_x_cookies')
         .all();
       for (const row of rows) {
         try {
@@ -172,7 +172,7 @@ class CookieJar {
     if (this.store !== 'redis' || !this.redis || this.loadedSessions.has(sessionId)) return;
     this.loadedSessions.add(sessionId);
     try {
-      const flat = await this.redis.command('HGETALL', `proxio:cookies:${sessionId}`);
+      const flat = await this.redis.command('HGETALL', `proxio-x:cookies:${sessionId}`);
       if (!Array.isArray(flat)) return;
       for (let i = 0; i + 1 < flat.length; i += 2) {
         const sep = flat[i].indexOf('\n');
@@ -189,11 +189,11 @@ class CookieJar {
   _persistSession(sessionId) {
     if (this.store === 'sqlite' && this.db) {
       try {
-        this.db.prepare('DELETE FROM proxio_cookies WHERE session_id = ?').run(sessionId);
+        this.db.prepare('DELETE FROM proxio_x_cookies WHERE session_id = ?').run(sessionId);
         const sess = this.sessions.get(sessionId);
         if (!sess) return;
         const insert = this.db.prepare(
-          'INSERT INTO proxio_cookies (session_id, domain, cookie_key, data) VALUES (?, ?, ?, ?)',
+          'INSERT INTO proxio_x_cookies (session_id, domain, cookie_key, data) VALUES (?, ?, ?, ?)',
         );
         for (const [domain, map] of sess) {
           for (const [key, c] of map) insert.run(sessionId, domain, key, JSON.stringify(c));
@@ -206,7 +206,7 @@ class CookieJar {
       // proxied request. The in-memory jar keeps serving this process.
       (async () => {
         try {
-          const key = `proxio:cookies:${sessionId}`;
+          const key = `proxio-x:cookies:${sessionId}`;
           const sess = this.sessions.get(sessionId);
           await this.redis.command('DEL', key);
           if (!sess) return;

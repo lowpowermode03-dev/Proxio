@@ -6,18 +6,18 @@ const { getRedisClient } = require('./redis');
 /**
  * Fixed-window rate limiting, two independent keys per request:
  *  - client IP (config.proxyRateLimit)
- *  - Proxio session (proxio_sid cookie, config.proxySessionRateLimit)
+ *  - Proxio-X session (proxio_x_sid cookie, config.proxySessionRateLimit)
  * The session key matters behind NAT / school networks, where many
  * users share one IP and one abusive session would otherwise starve
  * everyone else sharing it.
  *
- * Storage: in-memory Maps by default. When PROXIO_REDIS_URL is set,
+ * Storage: in-memory Maps by default. When PROXIO_X_REDIS_URL is set,
  * counters live in Redis (INCR + PEXPIRE) so limits hold across
  * instances; a Redis outage falls back to in-memory counting rather
  * than failing requests open or closed.
  */
 function sessionIdFrom(req) {
-  const m = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_sid=([^;]+)/);
+  const m = (req.headers.cookie || '').match(/(?:^|;\s*)proxio_x_sid=([^;]+)/);
   if (!m) return null;
   try {
     return decodeURIComponent(m[1]);
@@ -59,12 +59,12 @@ function createRateLimiter({ limit, windowMs, sessionLimit = 0, redis = null }) 
     try {
       if (redis) {
         if (limit > 0) {
-          const ipResult = await redisCheck(`proxio:rl:ip:${ip}`, limit);
+          const ipResult = await redisCheck(`proxio-x:rl:ip:${ip}`, limit);
           if (!ipResult.allowed) return tooMany(res, ipResult.retryAfterMs);
         }
         const sid = sessionIdFrom(req);
         if (sid && sessionLimit > 0) {
-          const sessResult = await redisCheck(`proxio:rl:sess:${sid}`, sessionLimit);
+          const sessResult = await redisCheck(`proxio-x:rl:sess:${sid}`, sessionLimit);
           if (!sessResult.allowed) return tooMany(res, sessResult.retryAfterMs);
         }
         return next();

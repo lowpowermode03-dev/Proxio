@@ -1,6 +1,6 @@
 'use strict';
 
-/* Proxio frontend. Pages load ONLY through the Proxio server
+/* Proxio-X frontend. Pages load ONLY through the Proxio-X server
    (/proxy?u=…), never as direct iframes pointing at the destination.
    Compact, monochrome UI inspired by IProxy's layout. */
 
@@ -19,13 +19,83 @@ const ENGINES = {
   yandex:     { label: 'Yandex',       url: 'https://yandex.com/search?text=' },
   ecosia:     { label: 'Ecosia',       url: 'https://www.ecosia.org/search?q=' },
 };
+// Built-in home-screen tiles: a broad starter set of popular sites.
+// Users can remove any tile (it is then hidden), edit its name/URL, or
+// add their own with the "Add" tile — custom entries live in
+// localStorage under proxio-x.shortcuts and are merged in on top.
 const SHORTCUTS = [
-  ['Example', 'https://example.org/'],
+  ['YouTube', 'https://www.youtube.com/'],
+  ['Google', 'https://www.google.com/'],
+  ['Reddit', 'https://www.reddit.com/'],
   ['Wikipedia', 'https://en.wikipedia.org/'],
   ['GitHub', 'https://github.com/'],
+  ['X', 'https://x.com/'],
+  ['Facebook', 'https://www.facebook.com/'],
+  ['Instagram', 'https://www.instagram.com/'],
+  ['Twitch', 'https://www.twitch.tv/'],
+  ['Netflix', 'https://www.netflix.com/'],
+  ['TikTok', 'https://www.tiktok.com/'],
+  ['Discord', 'https://discord.com/'],
+  ['Gmail', 'https://mail.google.com/'],
+  ['Google Drive', 'https://drive.google.com/'],
+  ['ChatGPT', 'https://chat.openai.com/'],
+  ['Claude', 'https://claude.ai/'],
+  ['Google Gemini', 'https://gemini.google.com/'],
+  ['Perplexity', 'https://www.perplexity.ai/'],
+  ['Amazon', 'https://www.amazon.com/'],
+  ['eBay', 'https://www.ebay.com/'],
+  ['Walmart', 'https://www.walmart.com/'],
+  ['Etsy', 'https://www.etsy.com/'],
+  ['Steam', 'https://store.steampowered.com/'],
+  ['Roblox', 'https://www.roblox.com/'],
+  ['Minecraft', 'https://www.minecraft.net/'],
+  ['Chess.com', 'https://www.chess.com/'],
+  ['Spotify', 'https://open.spotify.com/'],
+  ['BBC News', 'https://www.bbc.com/news'],
+  ['CNN', 'https://www.cnn.com/'],
+  ['The Guardian', 'https://www.theguardian.com/'],
+  ['Reuters', 'https://www.reuters.com/'],
+  ['ESPN', 'https://www.espn.com/'],
+  ['IMDb', 'https://www.imdb.com/'],
+  ['Stack Overflow', 'https://stackoverflow.com/'],
   ['MDN', 'https://developer.mozilla.org/'],
   ['Hacker News', 'https://news.ycombinator.com/'],
+  ['GitLab', 'https://gitlab.com/'],
+  ['CodePen', 'https://codepen.io/'],
+  ['npm', 'https://www.npmjs.com/'],
+  ['Docker Hub', 'https://hub.docker.com/'],
+  ['Replit', 'https://replit.com/'],
+  ['VS Code', 'https://code.visualstudio.com/'],
   ['OpenStreetMap', 'https://www.openstreetmap.org/'],
+  ['Google Maps', 'https://maps.google.com/'],
+  ['Booking.com', 'https://www.booking.com/'],
+  ['Expedia', 'https://www.expedia.com/'],
+  ['Airbnb', 'https://www.airbnb.com/'],
+  ['Uber', 'https://www.uber.com/'],
+  ['Khan Academy', 'https://www.khanacademy.org/'],
+  ['Coursera', 'https://www.coursera.org/'],
+  ['Duolingo', 'https://www.duolingo.com/'],
+  ['Quizlet', 'https://quizlet.com/'],
+  ['PayPal', 'https://www.paypal.com/'],
+  ['Coinbase', 'https://www.coinbase.com/'],
+  ['Wise', 'https://wise.com/'],
+  ['Notion', 'https://www.notion.so/'],
+  ['Slack', 'https://slack.com/'],
+  ['Zoom', 'https://zoom.us/'],
+  ['Outlook', 'https://outlook.live.com/'],
+  ['Dropbox', 'https://www.dropbox.com/'],
+  ['Telegram', 'https://web.telegram.org/'],
+  ['Pinterest', 'https://www.pinterest.com/'],
+  ['LinkedIn', 'https://www.linkedin.com/'],
+  ['Vimeo', 'https://vimeo.com/'],
+  ['SoundCloud', 'https://soundcloud.com/'],
+  ['Archive.org', 'https://archive.org/'],
+  ['NASA', 'https://www.nasa.gov/'],
+  ['PlayStation', 'https://www.playstation.com/'],
+  ['Xbox', 'https://www.xbox.com/'],
+  ['DuckDuckGo', 'https://duckduckgo.com/'],
+  ['Bing', 'https://www.bing.com/'],
+  ['Example', 'https://example.org/'],
 ];
 // Background presets: id -> CSS background value ('' = plain theme bg)
 const BACKGROUNDS = [
@@ -42,7 +112,7 @@ const DEFAULT_SETTINGS = {
   forceEnglish: true,
 };
 let settings = { ...DEFAULT_SETTINGS };
-try { settings = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('proxio.settings') || '{}') }; } catch {}
+try { settings = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('proxio-x.settings') || '{}') }; } catch {}
 
 let privateMode = false;
 let gameMode = false;
@@ -56,7 +126,7 @@ let dragUrl = null;
 try {
   const t = new URLSearchParams(location.search).get('t');
   if (t) {
-    sessionStorage.setItem('proxio_token', t);
+    sessionStorage.setItem('proxio_x_token', t);
     history.replaceState(null, '', location.pathname + location.hash);
   }
 } catch {}
@@ -64,18 +134,18 @@ try {
 function proxyUrl(target) {
   const b64 = btoa(unescape(encodeURIComponent(target))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   let token = '';
-  try { token = sessionStorage.getItem('proxio_token') || ''; } catch {}
+  try { token = sessionStorage.getItem('proxio_x_token') || ''; } catch {}
   return `/proxy?u=${b64}${token ? '&t=' + encodeURIComponent(token) : ''}`;
 }
 function faviconFor(url) { try { return proxyUrl(new URL(url).origin + '/favicon.ico'); } catch { return ''; } }
 function hostOf(url) { try { return new URL(url).hostname; } catch { return url; } }
-function saveSettings() { try { localStorage.setItem('proxio.settings', JSON.stringify(settings)); } catch {} }
+function saveSettings() { try { localStorage.setItem('proxio-x.settings', JSON.stringify(settings)); } catch {} }
 // The server reads this cookie on every /proxy request to decide
 // whether to force `Accept-Language: en-US` upstream (Google would
 // otherwise localize by the browser's language).
 function syncLanguageCookie() {
   try {
-    document.cookie = `proxio_lang=${settings.forceEnglish ? 'en' : 'auto'}; Path=/; Max-Age=${365 * 24 * 3600}; SameSite=Lax`;
+    document.cookie = `proxio_x_lang=${settings.forceEnglish ? 'en' : 'auto'}; Path=/; Max-Age=${365 * 24 * 3600}; SameSite=Lax`;
   } catch {}
 }
 
@@ -127,10 +197,10 @@ function toast(msg) {
 }
 
 /* ── Shortcuts: defaults + custom, with order and hiding ── */
-function loadCustomShortcuts() { try { return JSON.parse(localStorage.getItem('proxio.shortcuts') || '[]'); } catch { return []; } }
-function saveCustomShortcuts(list) { try { localStorage.setItem('proxio.shortcuts', JSON.stringify(list)); } catch {} }
-function loadHiddenTiles() { try { return JSON.parse(localStorage.getItem('proxio.hiddenTiles') || '[]'); } catch { return []; } }
-function loadTileOrder() { try { return JSON.parse(localStorage.getItem('proxio.tileOrder') || '[]'); } catch { return []; } }
+function loadCustomShortcuts() { try { return JSON.parse(localStorage.getItem('proxio-x.shortcuts') || '[]'); } catch { return []; } }
+function saveCustomShortcuts(list) { try { localStorage.setItem('proxio-x.shortcuts', JSON.stringify(list)); } catch {} }
+function loadHiddenTiles() { try { return JSON.parse(localStorage.getItem('proxio-x.hiddenTiles') || '[]'); } catch { return []; } }
+function loadTileOrder() { try { return JSON.parse(localStorage.getItem('proxio-x.tileOrder') || '[]'); } catch { return []; } }
 function visibleShortcuts() {
   const hidden = new Set(loadHiddenTiles());
   const order = loadTileOrder();
@@ -165,20 +235,20 @@ function normalizeUrl(raw) {
 /* ── Bookmarks (local storage only) ── */
 function loadBookmarks() {
   try {
-    const raw = localStorage.getItem('proxio.bookmarks');
+    const raw = localStorage.getItem('proxio-x.bookmarks');
     if (raw === null) {
       const seed = [
         { name: 'Wikipedia', url: 'https://en.wikipedia.org/' },
         { name: 'GitHub', url: 'https://github.com/' },
         { name: 'MDN', url: 'https://developer.mozilla.org/' },
       ];
-      localStorage.setItem('proxio.bookmarks', JSON.stringify(seed));
+      localStorage.setItem('proxio-x.bookmarks', JSON.stringify(seed));
       return seed;
     }
     return JSON.parse(raw);
   } catch { return []; }
 }
-function saveBookmarks(list) { try { localStorage.setItem('proxio.bookmarks', JSON.stringify(list)); } catch {} }
+function saveBookmarks(list) { try { localStorage.setItem('proxio-x.bookmarks', JSON.stringify(list)); } catch {} }
 function isBookmarked(url) { return loadBookmarks().some((b) => b.url === url); }
 function toggleBookmark(tab) {
   if (!tab?.url) return;
@@ -192,16 +262,16 @@ function toggleBookmark(tab) {
 }
 
 /* ── History (local storage only, opt-in) ── */
-function loadHistory() { try { return JSON.parse(localStorage.getItem('proxio.history') || '[]'); } catch { return []; } }
+function loadHistory() { try { return JSON.parse(localStorage.getItem('proxio-x.history') || '[]'); } catch { return []; } }
 function recordHistory(url, title) {
   if (!settings.history || privateMode) return;
   try {
     const list = loadHistory().filter((h) => h.url !== url);
     list.unshift({ url, title: title || url, at: Date.now() });
-    localStorage.setItem('proxio.history', JSON.stringify(list.slice(0, 200)));
+    localStorage.setItem('proxio-x.history', JSON.stringify(list.slice(0, 200)));
   } catch {}
 }
-function clearHistory() { localStorage.removeItem('proxio.history'); renderHistory(); toast('History cleared'); }
+function clearHistory() { localStorage.removeItem('proxio-x.history'); renderHistory(); toast('History cleared'); }
 
 /* ── Tabs ── */
 function activeTab() { return tabs.find((t) => t.id === activeTabId) || tabs[0]; }
@@ -281,17 +351,17 @@ function scheduleSaveTabs() {
     // Tab restore is independent of history saving: users may want
     // sessions restored without keeping a visit record.
     if (!settings.rememberTabs || privateMode) return;
-    try { localStorage.setItem('proxio.tabs', JSON.stringify(tabs.filter((t) => t.url).map((t) => ({ url: t.url, title: t.title, pinned: Boolean(t.pinned), zoom: t.zoom || 1 })))); } catch {}
+    try { localStorage.setItem('proxio-x.tabs', JSON.stringify(tabs.filter((t) => t.url).map((t) => ({ url: t.url, title: t.title, pinned: Boolean(t.pinned), zoom: t.zoom || 1 })))); } catch {}
   }, 300);
 }
 
 /* ── Find in page (Ctrl+F) ──
-   The iframe is same-origin (allow-same-origin), so Proxio can search
+   The iframe is same-origin (allow-same-origin), so Proxio-X can search
    the proxied document directly and highlight matches in place.
    Matches live inside the tab's own DOM, so they survive tab switches;
    they die with the document on navigation. Shadow DOM / closed
    roots are not searched (documented limitation). */
-const FIND_CSS = '.proxio-find{background:#f5c542;color:#111 !important;outline:1px solid #111}.proxio-find-current{background:#f59e0b;color:#111 !important;outline:2px solid #111}';
+const FIND_CSS = '.proxio-x-find{background:#f5c542;color:#111 !important;outline:1px solid #111}.proxio-x-find-current{background:#f59e0b;color:#111 !important;outline:2px solid #111}';
 
 function findDoc(tab) {
   try { return tab?.iframe?.contentDocument || null; } catch { return null; }
@@ -300,8 +370,8 @@ function findDoc(tab) {
 function clearFindMarks(tab) {
   const doc = findDoc(tab);
   if (!doc) return;
-  doc.querySelectorAll('.proxio-find').forEach((m) => m.replaceWith(...m.childNodes));
-  const style = doc.getElementById('proxio-find-style');
+  doc.querySelectorAll('.proxio-x-find').forEach((m) => m.replaceWith(...m.childNodes));
+  const style = doc.getElementById('proxio-x-find-style');
   if (style) style.remove();
 }
 
@@ -345,7 +415,7 @@ function runFind(tab, query, { keepIndex = false } = {}) {
       found = true;
       if (at > pos) frag.appendChild(doc.createTextNode(text.slice(pos, at)));
       const mark = doc.createElement('mark');
-      mark.className = 'proxio-find';
+      mark.className = 'proxio-x-find';
       mark.textContent = text.slice(at, at + q.length);
       frag.appendChild(mark);
       marks.push(mark);
@@ -361,9 +431,9 @@ function runFind(tab, query, { keepIndex = false } = {}) {
     $('#findCount').textContent = 'No results';
     return;
   }
-  if (!doc.getElementById('proxio-find-style')) {
+  if (!doc.getElementById('proxio-x-find-style')) {
     const style = doc.createElement('style');
-    style.id = 'proxio-find-style';
+    style.id = 'proxio-x-find-style';
     style.textContent = FIND_CSS;
     (doc.head || doc.body).appendChild(style);
   }
@@ -376,9 +446,9 @@ function focusFindMatch(tab, dir = 0) {
   if (!tab?.find) return;
   const { marks } = tab.find;
   tab.find.index = (tab.find.index + dir + marks.length) % marks.length;
-  marks.forEach((m) => m.classList.remove('proxio-find-current'));
+  marks.forEach((m) => m.classList.remove('proxio-x-find-current'));
   const current = marks[tab.find.index];
-  current.classList.add('proxio-find-current');
+  current.classList.add('proxio-x-find-current');
   try { current.scrollIntoView({ block: 'center' }); } catch {}
   $('#findCount').textContent = `${tab.find.index + 1} of ${marks.length}`;
 }
@@ -604,7 +674,7 @@ function onIframeLoad(tab) {
       const doc = tab.iframe?.contentDocument;
       if (!doc) return;
       if (doc.title) tab.title = doc.title;
-      const finalUrl = tab.iframe.contentWindow?.__PROXIO_PAGE_URL__;
+      const finalUrl = tab.iframe.contentWindow?.__PROXIO_X_PAGE_URL__;
       if (finalUrl && finalUrl !== tab.url) {
         tab.history = tab.history.slice(0, tab.index + 1);
         tab.history.push(finalUrl);
@@ -657,7 +727,7 @@ function homeHtml() {
   }
   return `
   <div class="home">
-    <div class="home-brand"><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#111111"/><g fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"><path d="M20 20h24a6 6 0 0 1 6 6v6a10 10 0 0 1-10 10H28a8 8 0 0 1-8-8v-8a8 8 0 0 1 8-8h4"/><circle cx="44" cy="42" r="5" fill="#fff" stroke="none"/></g></svg>Proxio</div>
+    <div class="home-brand"><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#111111"/><g fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"><path d="M20 20h24a6 6 0 0 1 6 6v6a10 10 0 0 1-10 10H28a8 8 0 0 1-8-8v-8a8 8 0 0 1 8-8h4"/><circle cx="44" cy="42" r="5" fill="#fff" stroke="none"/></g></svg>Proxio-X</div>
     <form class="home-search" data-home-search>
       <label class="box big">
         <span class="engine">
@@ -689,7 +759,7 @@ function homeHtml() {
     </div>
     ${recent.length ? `<div class="recent"><h3>Recently visited</h3>${recent.map((h) =>
       `<button class="recent-item" data-shortcut="${escapeHtml(h.url)}"><img src="${faviconFor(h.url)}" alt="" onerror="this.remove()"><span class="r-main"><span class="r-title">${escapeHtml(h.title || h.url)}</span><br><span class="r-host">${escapeHtml(hostOf(h.url))}</span></span></button>`).join('')}</div>` : ''}
-    <p class="home-foot">Pages load through the Proxio server, so sites that block<br>direct embedding can still open here. Not every site will work.</p>
+    <p class="home-foot">Pages load through the Proxio-X server, so sites that block<br>direct embedding can still open here. Not every site will work.</p>
   </div>`;
 }
 function wireHome(tab) {
@@ -743,7 +813,7 @@ function wireHome(tab) {
       const order = visibleShortcuts().map(([, u]) => u);
       order.splice(order.indexOf(dragUrl), 1);
       order.splice(order.indexOf(tile.dataset.url), 0, dragUrl);
-      try { localStorage.setItem('proxio.tileOrder', JSON.stringify(order)); } catch {}
+      try { localStorage.setItem('proxio-x.tileOrder', JSON.stringify(order)); } catch {}
       showHome(tab);
     });
   });
@@ -757,7 +827,7 @@ function removeShortcut(url) {
   if (custom.length !== loadCustomShortcuts().length || !SHORTCUTS.some(([, u]) => u === url)) return;
   // Built-in: hide it rather than deleting the default.
   const hidden = loadHiddenTiles();
-  if (!hidden.includes(url)) try { localStorage.setItem('proxio.hiddenTiles', JSON.stringify([...hidden, url])); } catch {}
+  if (!hidden.includes(url)) try { localStorage.setItem('proxio-x.hiddenTiles', JSON.stringify([...hidden, url])); } catch {}
 }
 function goBack() { const tab = activeTab(); if (tab.index > 0) { tab.index -= 1; loadUrl(tab, tab.history[tab.index]); } }
 function goForward() { const tab = activeTab(); if (tab.index < tab.history.length - 1) { tab.index += 1; loadUrl(tab, tab.history[tab.index]); } }
@@ -864,7 +934,7 @@ function renderHistory() {
     e.stopPropagation();
     const list = loadHistory();
     list.splice(Number(btn.dataset.delHist), 1);
-    localStorage.setItem('proxio.history', JSON.stringify(list));
+    localStorage.setItem('proxio-x.history', JSON.stringify(list));
     renderHistory();
   }));
 }
@@ -907,7 +977,7 @@ function submitShortcutDialog() {
     if (isDefault) {
       // Editing a built-in: unhide it, store a custom override, drop hidden.
       const hidden = loadHiddenTiles().filter((u) => u !== editUrl);
-      try { localStorage.setItem('proxio.hiddenTiles', JSON.stringify(hidden)); } catch {}
+      try { localStorage.setItem('proxio-x.hiddenTiles', JSON.stringify(hidden)); } catch {}
       custom = custom.filter((s) => s.url !== editUrl);
       custom.push({ name, url });
     } else {
@@ -924,9 +994,9 @@ function submitShortcutDialog() {
 }
 
 /* ── Game mode ──
-   Captures every key at the Proxio level and relays it into the active
+   Captures every key at the Proxio-X level and relays it into the active
    tab's website, so game controls (WASD, arrows, space, …) work even
-   when focus is on Proxio's chrome instead of the page. Proxio
+   when focus is on Proxio-X's chrome instead of the page. Proxio-X
    shortcuts (Ctrl/Meta/Alt) and typing in inputs are never relayed.
    Note: relayed events are synthetic (isTrusted === false), so games
    that refuse untrusted input still need the iframe focused. */
@@ -1130,13 +1200,13 @@ function wireEvents() {
   });
   $('#setHistory').addEventListener('change', (e) => {
     settings.history = e.target.checked; saveSettings();
-    if (!settings.history) localStorage.removeItem('proxio.history');
+    if (!settings.history) localStorage.removeItem('proxio-x.history');
     applySettings();
     toast(settings.history ? 'History saving on' : 'History saving off — stored history cleared');
   });
   $('#setRememberTabs').addEventListener('change', (e) => {
     settings.rememberTabs = e.target.checked; saveSettings();
-    if (!settings.rememberTabs) localStorage.removeItem('proxio.tabs');
+    if (!settings.rememberTabs) localStorage.removeItem('proxio-x.tabs');
   });
   $('#bgSwatches').addEventListener('click', (e) => {
     const sw = e.target.closest('[data-bg]'); if (!sw) return;
@@ -1156,7 +1226,7 @@ function wireEvents() {
     reader.onload = () => {
       settings.backgroundImage = String(reader.result);
       settings.backgroundColor = '';
-      try { localStorage.setItem('proxio.settings', JSON.stringify(settings)); }
+      try { localStorage.setItem('proxio-x.settings', JSON.stringify(settings)); }
       catch { $('#bgMsg').textContent = 'Image too large to store.'; return; }
       applySettings(); $('#bgMsg').textContent = 'Background updated.';
     };
@@ -1164,8 +1234,8 @@ function wireEvents() {
   });
 
   async function clearAllData() {
-    if (!confirm('Clear history, bookmarks, saved tabs, settings and Proxio proxy cookies?')) return;
-    ['proxio.history', 'proxio.bookmarks', 'proxio.tabs', 'proxio.settings', 'proxio.shortcuts', 'proxio.hiddenTiles', 'proxio.tileOrder']
+    if (!confirm('Clear history, bookmarks, saved tabs, settings and Proxio-X proxy cookies?')) return;
+    ['proxio-x.history', 'proxio-x.bookmarks', 'proxio-x.tabs', 'proxio-x.settings', 'proxio-x.shortcuts', 'proxio-x.hiddenTiles', 'proxio-x.tileOrder']
       .forEach((k) => localStorage.removeItem(k));
     try { await fetch('/api/cookies/clear', { method: 'POST' }); } catch {}
     settings = { ...DEFAULT_SETTINGS };
@@ -1246,7 +1316,7 @@ function init() {
   let restored = false;
   if (settings.rememberTabs) {
     try {
-      const saved = JSON.parse(localStorage.getItem('proxio.tabs') || '[]');
+      const saved = JSON.parse(localStorage.getItem('proxio-x.tabs') || '[]');
       if (Array.isArray(saved) && saved.length) {
         saved.slice(0, 12).forEach(({ url, title, pinned, zoom }) => {
           const tab = createTab();

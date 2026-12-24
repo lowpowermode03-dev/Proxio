@@ -30,7 +30,7 @@ describe('ssrf IP ranges', () => {
 });
 
 describe('self-proxy guard', () => {
-  it('blocks the exact Proxio origin but allows another port on the same host', () => {
+  it('blocks the exact Proxio-X origin but allows another port on the same host', () => {
     assert.throws(
       () => validateTargetUrl('http://127.0.0.1:3000/', { selfOrigin: 'http://127.0.0.1:3000', allowPrivate: true }),
       /cannot proxy itself/,
@@ -39,7 +39,7 @@ describe('self-proxy guard', () => {
       validateTargetUrl('http://127.0.0.1:8080/', { selfOrigin: 'http://127.0.0.1:3000', allowPrivate: true }),
     );
     assert.throws(
-      () => validateTargetUrl('https://proxio.app/x', { selfOrigin: 'https://proxio.app' }),
+      () => validateTargetUrl('https://proxio-x.app/x', { selfOrigin: 'https://proxio-x.app' }),
       /cannot proxy itself/,
     );
   });

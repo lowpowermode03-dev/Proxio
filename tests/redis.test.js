@@ -166,10 +166,10 @@ describe('Redis-backed rate limiting', () => {
     try {
     const limiter = createRateLimiter({ limit: 10, windowMs: 60000, sessionLimit: 1, redis });
     const res1 = fakeRes();
-    await limiter(fakeReq('10.0.0.2', 'proxio_sid=session-a'), res1, () => {});
+    await limiter(fakeReq('10.0.0.2', 'proxio_x_sid=session-a'), res1, () => {});
     assert.equal(res1.statusCode, null, 'first session request passes');
     const res2 = fakeRes();
-    await limiter(fakeReq('10.0.0.3', 'proxio_sid=session-a'), res2, () => {});
+    await limiter(fakeReq('10.0.0.3', 'proxio_x_sid=session-a'), res2, () => {});
     assert.equal(res2.statusCode, 429, 'second request from the same session (different IP) is limited');
     } finally { redis.destroy(); }
   });

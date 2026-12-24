@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proxio-X WebSocket test</title>
+<style>
+  body { background: #0a0a0a; color: #f5f5f5; font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+         margin: 0; padding: 20px; max-width: 640px; }
+  h1 { font-size: 20px; font-weight: 600; }
+  p, li { color: #c9c9c9; font-size: 14px; line-height: 1.5; }
+  code { color: #f5f5f5; word-break: break-all; }
+  button { background: #f5f5f5; color: #0a0a0a; border: 0; border-radius: 999px;
+           padding: 10px 18px; font-size: 14px; font-weight: 600; margin: 6px 8px 6px 0; }
+  button:active { opacity: .7; }
+  #log { margin-top: 16px; border: 1px solid #333; border-radius: 8px; padding: 12px;
+         font-family: ui-monospace, Menlo, monospace; font-size: 13px; white-space: pre-wrap;
+         word-break: break-word; min-height: 120px; background: #111; }
+  .ok { color: #7ee787; } .bad { color: #ff7b72; } .dim { color: #888; }
+</style>
+</head>
+<body>
+<h1>Proxio-X WebSocket test</h1>
+<p>This page opens a WebSocket <strong>through Proxio-X</strong> (<code>/proxy-ws</code>) to a public
+echo server and reports the result here — no DevTools needed. A second button tests the
+echo server directly (control: if the direct one fails too, the echo service is down,
+not the proxy).</p>
+<p>Target: <code id="target"></code><br>
+Proxy URL: <code id="proxy-url"></code></p>
+<button id="run-proxy">Run proxy test</button>
+<button id="run-direct">Run direct control</button>
+<div id="log" aria-live="polite"></div>
+<script>
+(function () {
+  'use strict';
+  var params = new URLSearchParams(location.search);
+  var target = params.get('target') || 'wss://ws.postman-echo.com/raw';
+  function b64url(s) {
+    return btoa(unescape(encodeURIComponent(s)))
+      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  var proxyUrl = 'wss://' + location.host + '/proxy-ws?u=' + b64url(target);
+  document.getElementById('target').textContent = target;
+  document.getElementById('proxy-url').textContent = proxyUrl;
+  var logEl = document.getElementById('log');
+  function log(msg, cls) {
+    var div = document.createElement('div');
+    if (cls) div.className = cls;
+    div.textContent = new Date().toLocaleTimeString() + '  ' + msg;
+    logEl.appendChild(div);
+  }
+  function run(url, label) {
+    log('[' + label + '] connecting to ' + url, 'dim');
+    var ws;
+    try { ws = new WebSocket(url); }
+    catch (e) { log('[' + label + '] threw: ' + e.message, 'bad'); return; }
+    var settled = false, timer = null;
+    var probe = 'proxio-x-ws-test-' + Date.now();
+    ws.onopen = function () {
+      settled = true;
+      log('[' + label + '] OPEN — handshake accepted (101), sending probe…', 'ok');
+      ws.send(probe);
+    };
+    ws.onmessage = function (ev) {
+      if (String(ev.data).indexOf(probe) !== -1) {
+        log('[' + label + '] ECHO OK — full duplex through the proxy works', 'ok');
+      } else {
+        log('[' + label + '] message received: ' + ev.data, 'dim');
+      }
+      try { ws.close(); } catch (e) {}
+    };
+    ws.onerror = function () {
+      if (!settled) log('[' + label + '] ERROR during handshake — upgrade rejected', 'bad');
+    };
+    ws.onclose = function (ev) {
+      log('[' + label + '] CLOSED code=' + ev.code + (ev.reason ? ' reason=' + ev.reason : ''), settled ? 'dim' : 'bad');
+      if (timer) clearTimeout(timer);
+    };
+    timer = setTimeout(function () {
+      if (!settled) {
+        log('[' + label + '] TIMEOUT — no handshake within 8s', 'bad');
+        try { ws.close(); } catch (e) {}
+      }
+    }, 8000);
+  }
+  document.getElementById('run-proxy').addEventListener('click', function () { run(proxyUrl, 'PROXY'); });
+  document.getElementById('run-direct').addEventListener('click', function () { run(target, 'DIRECT'); });
+  log('Ready. Tap "Run proxy test".', 'dim');
+})();
+</script>
+</body>
+</html>

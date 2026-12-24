@@ -1,12 +1,12 @@
 'use strict';
 
-// Streaming rewrite tests: with a tiny PROXIO_MAX_REWRITE_BYTES, HTML
+// Streaming rewrite tests: with a tiny PROXIO_X_MAX_REWRITE_BYTES, HTML
 // documents stream through HtmlStreamRewriter instead of erroring.
 // Fed one byte at a time (worst-case chunk boundaries) the output must
 // match the buffered rewriteHtml exactly.
-process.env.PROXIO_ALLOW_PRIVATE = 'true';
-process.env.PROXIO_PROXY_RATE_LIMIT = '1000';
-process.env.PROXIO_MAX_REWRITE_BYTES = '200';
+process.env.PROXIO_X_ALLOW_PRIVATE = 'true';
+process.env.PROXIO_X_PROXY_RATE_LIMIT = '1000';
+process.env.PROXIO_X_MAX_REWRITE_BYTES = '200';
 
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -14,7 +14,7 @@ const http = require('node:http');
 const { createApp } = require('../server');
 const { proxyUrl, rewriteHtml, HtmlStreamRewriter } = require('../src/rewriter');
 
-let upstream, proxio, upstreamPort, base;
+let upstream, proxioX, upstreamPort, base;
 
 const DOC = `<!doctype html><html lang="en"><head><title>Stream &amp; Test</title>
 <link rel="stylesheet" href="/main.css">
@@ -56,13 +56,13 @@ before(async () => {
   });
   await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
   upstreamPort = upstream.address().port;
-  proxio = createApp().listen(0, '127.0.0.1');
-  await new Promise((r) => proxio.once('listening', r));
-  base = `http://127.0.0.1:${proxio.address().port}`;
+  proxioX = createApp().listen(0, '127.0.0.1');
+  await new Promise((r) => proxioX.once('listening', r));
+  base = `http://127.0.0.1:${proxioX.address().port}`;
 });
 
 after(async () => {
-  await new Promise((r) => proxio.close(r));
+  await new Promise((r) => proxioX.close(r));
   await new Promise((r) => upstream.close(r));
 });
 
@@ -100,7 +100,7 @@ describe('HtmlStreamRewriter (unit)', () => {
   it('injects the shim after <head> and shields script bodies', () => {
     const rw = new HtmlStreamRewriter('https://example.com/');
     const out = rw.write('<html><head><script>var s = "<a href=\\"https://example.com/inner\\">x</a>";</script>') + rw.end();
-    assert.match(out, /<head><script>window\.__PROXIO_ORIGIN__/);
+    assert.match(out, /<head><script>window\.__PROXIO_X_ORIGIN__/);
     assert.ok(out.includes('var s = "<a href=\\"https://example.com/inner\\">x</a>";'), 'script body verbatim');
   });
 });
@@ -114,7 +114,7 @@ describe('streamed proxying', () => {
     assert.match(text, /src="\/proxy\?u=/);
     assert.ok(text.includes('var x = "<a href=\\"https://example.com/inner\\">x</a>";'), 'script body verbatim');
     assert.ok(text.includes('<b href="/raw">raw</b>'), 'textarea body verbatim');
-    assert.match(text, /__PROXIO_ORIGIN__/);
+    assert.match(text, /__PROXIO_X_ORIGIN__/);
   });
 
   it('streams when Content-Length declares a document over the limit', async () => {

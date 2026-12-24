@@ -1,4 +1,4 @@
-# Proxio on Wasmer Edge.
+# Proxio-X on Wasmer Edge.
 #
 # No owner/username to enter here on purpose: the Wasmer dashboard
 # (Import from GitHub) creates the app under your signed-in account,
@@ -11,10 +11,10 @@
 # injects. No build step and no wasmer.toml are needed for Node apps.
 
 kind: wasmer.io/App.v0
-name: proxio
+name: proxio-x
 package: .
 
-# Pin a single region on purpose: Proxio keeps cookies in an in-memory
+# Pin a single region on purpose: Proxio-X keeps cookies in an in-memory
 # jar per process, so keeping traffic on one set of instances keeps
 # sessions alive far longer than spreading across regions. Change this
 # to any Wasmer region you prefer.
@@ -23,8 +23,8 @@ locality:
     - fr-roub1
 
 # Non-secret configuration only. Never put secrets here.
-# The platform sets PORT; HOST 0.0.0.0 is Proxio's default.
-# Set PROXIO_ACCESS_TOKEN in the Wasmer dashboard (app -> Environment
+# The platform sets PORT; HOST 0.0.0.0 is Proxio-X's default.
+# Set PROXIO_X_ACCESS_TOKEN in the Wasmer dashboard (app -> Environment
 # variables) if you want the proxy gated behind a shared secret.
 env:
   NODE_ENV: production

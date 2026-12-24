@@ -109,9 +109,9 @@ function makeContext() {
     EventSource: FakeEventSource,
     sessionStorage: { getItem: () => null },
     location: {
-      href: 'http://proxio.test/proxy?u=abc',
-      origin: 'http://proxio.test',
-      host: 'proxio.test',
+      href: 'http://proxio-x.test/proxy?u=abc',
+      origin: 'http://proxio-x.test',
+      host: 'proxio-x.test',
     },
     document: {
       addEventListener: (type, fn) => { (state.handlers[type] ||= []).push(fn); },
@@ -134,8 +134,8 @@ function makeContext() {
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
-  sandbox.__PROXIO_PAGE_URL__ = 'https://example.com/page';
-  sandbox.__PROXIO_ORIGIN__ = 'https://example.com';
+  sandbox.__PROXIO_X_PAGE_URL__ = 'https://example.com/page';
+  sandbox.__PROXIO_X_ORIGIN__ = 'https://example.com';
 
   sandbox.fetch = (input, init) => {
     state.fetchCalls.push([input, init]);
@@ -192,15 +192,15 @@ describe('shim runtime', () => {
 
   it('re-roots URLs built from the proxied page address', async () => {
     const { sandbox, state } = makeContext();
-    // new URL('x.png', location.href) lands on the Proxio origin —
+    // new URL('x.png', location.href) lands on the Proxio-X origin —
     // it must be re-rooted on the target origin, not requested as-is.
-    await sandbox.fetch('http://proxio.test/textures/atlas.png');
+    await sandbox.fetch('http://proxio-x.test/textures/atlas.png');
     assert.equal(decodeProxyUrl(state.fetchCalls[0][0]), 'https://example.com/textures/atlas.png');
-    // Proxio internal paths stay untouched.
+    // Proxio-X internal paths stay untouched.
     await sandbox.fetch('/proxy?u=abc');
     assert.equal(state.fetchCalls[1][0], '/proxy?u=abc');
-    await sandbox.fetch('http://proxio.test/api/health');
-    assert.equal(state.fetchCalls[2][0], 'http://proxio.test/api/health');
+    await sandbox.fetch('http://proxio-x.test/api/health');
+    assert.equal(state.fetchCalls[2][0], 'http://proxio-x.test/api/health');
   });
 
   it('rewrites XHR open()', () => {
@@ -257,38 +257,38 @@ describe('shim runtime', () => {
     assert.match(src, /__PAGE__\s*=\s*"https:\/\/example\.com\/page"/);
   });
 
-  it('__proxioImport resolves computed webpack chunk URLs against the bundle base', () => {
+  it('__proxioXImport resolves computed webpack chunk URLs against the bundle base', () => {
     // The bloxd.io failure: chunk URLs are computed at runtime
     // (FV.p + FV.u(id)), so the server wraps import() calls and the
     // shim resolves the computed ref. The harness page is
-    // http://proxio.test/proxy?u=abc with target https://example.com.
+    // http://proxio-x.test/proxy?u=abc with target https://example.com.
     const { sandbox } = makeContext();
     const base = 'https://bloxd.io/static/js/teh2lt.main.de3f7299.js';
-    const proxied = (ref) => decodeProxyUrl(sandbox.__proxioImport(base, ref));
+    const proxied = (ref) => decodeProxyUrl(sandbox.__proxioXImport(base, ref));
 
     // Bare filename -> bundle directory.
     assert.equal(proxied('teh2lt.258.5c8f3b1a.chunk.js'), 'https://bloxd.io/static/js/teh2lt.258.5c8f3b1a.chunk.js');
     // Root-relative public path 'static/js/' -> site root.
     assert.equal(proxied('static/js/teh2lt.106.7ed68a9e.chunk.js'), 'https://bloxd.io/static/js/teh2lt.106.7ed68a9e.chunk.js');
-    // Absolute path on the Proxio origin (auto public path derived from
+    // Absolute path on the Proxio-X origin (auto public path derived from
     // the /proxy URL) -> target origin, same directory shape.
-    assert.equal(proxied('http://proxio.test/static/js/teh2lt.106.7ed68a9e.chunk.js'), 'https://bloxd.io/static/js/teh2lt.106.7ed68a9e.chunk.js');
+    assert.equal(proxied('http://proxio-x.test/static/js/teh2lt.106.7ed68a9e.chunk.js'), 'https://bloxd.io/static/js/teh2lt.106.7ed68a9e.chunk.js');
     // Cache-bust suffix preserved.
     assert.equal(proxied('static/js/teh2lt.106.7ed68a9e.chunk.js?cache-bust=1735689600000'), 'https://bloxd.io/static/js/teh2lt.106.7ed68a9e.chunk.js?cache-bust=1735689600000');
     // Relative and absolute refs resolve normally.
     assert.equal(proxied('./nested.js'), 'https://bloxd.io/static/js/nested.js');
     assert.equal(proxied('/static/js/api.js'), 'https://bloxd.io/static/js/api.js');
     // Bare specifiers pass through for import maps.
-    assert.equal(sandbox.__proxioImport(base, 'three'), 'three');
+    assert.equal(sandbox.__proxioXImport(base, 'three'), 'three');
     // Already-proxied refs are left alone.
-    const once = sandbox.__proxioImport(base, './chunk.js');
-    assert.equal(sandbox.__proxioImport(base, once), once);
+    const once = sandbox.__proxioXImport(base, './chunk.js');
+    assert.equal(sandbox.__proxioXImport(base, once), once);
   });
 
-  it('worker bootstrap defines __proxioImport for module workers', () => {
+  it('worker bootstrap defines __proxioXImport for module workers', () => {
     const { sandbox, state } = makeContext();
     new sandbox.Worker('/worker.js', { type: 'module' });
-    assert.match(state.blobs[0].parts.join(''), /self\.__proxioImport=function/);
+    assert.match(state.blobs[0].parts.join(''), /self\.__proxioXImport=function/);
   });
 
   it('proxies setAttribute src/href for dynamically created elements', () => {
@@ -306,6 +306,21 @@ describe('shim runtime', () => {
     assert.equal(script.getAttribute('type'), 'module');
   });
 
+  it('loads Turnstile / reCAPTCHA scripts directly, not through the proxy', () => {
+    // The game injects these via script.src / setAttribute; proxying
+    // them breaks their host self-detection and the join check.
+    const { sandbox } = makeContext();
+    const script = new sandbox.HTMLScriptElement();
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoaded';
+    assert.equal(script.src, 'https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoaded');
+    script.setAttribute('src', 'https://www.google.com/recaptcha/api2/api.js?render=explicit');
+    assert.equal(script.getAttribute('src'), 'https://www.google.com/recaptcha/api2/api.js?render=explicit');
+    // Normal scripts still go through the proxy.
+    const other = new sandbox.HTMLScriptElement();
+    other.src = '/static/js/main.js';
+    assert.equal(decodeProxyUrl(other.src), 'https://example.com/static/js/main.js');
+  });
+
   it('module workers get a dynamic-import bootstrap', () => {
     const { sandbox, state } = makeContext();
     new sandbox.Worker('/mod.js', { type: 'module' });
@@ -317,9 +332,26 @@ describe('shim runtime', () => {
 
   it('passes blob: worker URLs through untouched', () => {
     const { sandbox, state } = makeContext();
-    new sandbox.Worker('blob:http://proxio.test/abc');
-    assert.equal(state.workerCalls[0][0], 'blob:http://proxio.test/abc');
+    new sandbox.Worker('blob:http://proxio-x.test/abc');
+    assert.equal(state.workerCalls[0][0], 'blob:http://proxio-x.test/abc');
     assert.equal(state.blobs.length, 0);
+  });
+
+  it('wraps Worker given a URL object (webpack new URL(..., import.meta.url))', () => {
+    const { sandbox, state } = makeContext();
+    // Webpack passes a URL object, resolved against import.meta.url —
+    // which inside a proxied bundle is /proxy?u=..., so the URL lands
+    // on the Proxio-X origin root. It must be re-rooted and proxied,
+    // not passed to the native constructor (which would load the
+    // SPA fallback text/html as the worker entry).
+    new sandbox.Worker(
+      new sandbox.URL('./static/js/worldgenWorker.chunk.js', 'http://proxio-x.test/proxy?u=abc'),
+      { type: 'module' },
+    );
+    assert.match(state.workerCalls[0][0], /^blob:/, 'URL-object workers must be proxied');
+    assert.equal(state.workerCalls[0][1].type, 'module');
+    const src = state.blobs[0].parts.join('');
+    assert.match(src, /import\("http:\/\/proxio-x\.test\/proxy\?u=/, 'bootstrap imports the re-rooted proxied script');
   });
 
   it('wraps SharedWorker the same way', () => {
@@ -329,12 +361,12 @@ describe('shim runtime', () => {
     assert.equal(state.sharedWorkerCalls[0][1].name, 'shared');
   });
 
-  it('logs caught errors only when __proxioDebug is set', () => {
+  it('logs caught errors only when __proxioXDebug is set', () => {
     const { sandbox, state } = makeContext();
     // A URL that makes `new URL` throw inside proxWs.
     new sandbox.WebSocket('http://exa mple');
     assert.equal(state.warnings.length, 0, 'quiet by default');
-    sandbox.__proxioDebug = true;
+    sandbox.__proxioXDebug = true;
     new sandbox.WebSocket('http://exa mple');
     assert.ok(state.warnings.length > 0, 'debug flag surfaces swallowed errors');
   });
