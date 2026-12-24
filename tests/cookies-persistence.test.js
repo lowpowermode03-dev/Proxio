@@ -11,7 +11,7 @@ const path = require('node:path');
 const { CookieJar } = require('../src/cookies');
 
 function tmpDb() {
-  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'proxio-cookies-')), 'cookies.db');
+  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'proxio-x-cookies-')), 'cookies.db');
 }
 
 describe('CookieJar persistence', () => {

@@ -1,7 +1,7 @@
 {
-  "name": "proxio",
+  "name": "proxio-x",
   "version": "1.0.0",
-  "description": "Proxio — Your Web. Your Freedom. A modern, proxy-backed browser running inside your browser.",
+  "description": "Proxio-X — Your Web. Your Freedom. A modern, proxy-backed browser running inside your browser.",
   "main": "server.js",
   "type": "commonjs",
   "scripts": {

@@ -3,8 +3,8 @@
 // Env must be set BEFORE loading the server (config is read at require time).
 // Only these tests set ALLOW_PRIVATE so a local mock upstream on
 // 127.0.0.1 can be proxied.
-process.env.PROXIO_ALLOW_PRIVATE = 'true';
-process.env.PROXIO_PROXY_RATE_LIMIT = '1000';
+process.env.PROXIO_X_ALLOW_PRIVATE = 'true';
+process.env.PROXIO_X_PROXY_RATE_LIMIT = '1000';
 
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -14,7 +14,7 @@ const { createApp } = require('../server');
 const { proxyUrl, fromBase64Url, rewriteHtml, rewriteCssUrls, rewriteBody, rewriteJsImports } = require('../src/rewriter');
 const { isBlockedIP } = require('../src/ssrf');
 
-let upstream, proxio, upstreamPort, base;
+let upstream, proxioX, upstreamPort, base;
 
 before(async () => {
   upstream = http.createServer((req, res) => {
@@ -104,13 +104,13 @@ before(async () => {
   await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
   upstreamPort = upstream.address().port;
 
-  proxio = createApp().listen(0, '127.0.0.1');
-  await new Promise((r) => proxio.once('listening', r));
-  base = `http://127.0.0.1:${proxio.address().port}`;
+  proxioX = createApp().listen(0, '127.0.0.1');
+  await new Promise((r) => proxioX.once('listening', r));
+  base = `http://127.0.0.1:${proxioX.address().port}`;
 });
 
 after(async () => {
-  await new Promise((r) => proxio.close(r));
+  await new Promise((r) => proxioX.close(r));
   await new Promise((r) => upstream.close(r));
 });
 
@@ -123,7 +123,7 @@ describe('proxy engine', () => {
   it('health endpoint works', async () => {
     const { res, text } = await get('/api/health');
     assert.equal(res.status, 200);
-    assert.equal(JSON.parse(text).name, 'Proxio');
+    assert.equal(JSON.parse(text).name, 'Proxio-X');
   });
 
   it('rewrites HTML through the proxy and strips framing headers', async () => {
@@ -133,7 +133,7 @@ describe('proxy engine', () => {
     assert.equal(res.headers.get('x-frame-options'), null);
     assert.match(text, /href="\/proxy\?u=/);
     assert.match(text, /src="\/proxy\?u=/);
-    assert.match(text, /__PROXIO_ORIGIN__/);
+    assert.match(text, /__PROXIO_X_ORIGIN__/);
     assert.match(text, /<title>Mock Site<\/title>/);
     // Some rewritten href must point at the upstream /page2
     const decoded = [...text.matchAll(/href="\/proxy\?u=([^"]+)"/g)].map((m) => fromBase64Url(m[1]));
@@ -215,21 +215,21 @@ describe('proxy engine', () => {
     const target = `http://127.0.0.1:${upstreamPort}/client.js`;
     const { text } = await get('/proxy?u=' + proxyUrl(target).split('?u=')[1]);
     // Dynamic import() is wrapped: the argument is resolved at runtime
-    // by __proxioImport against the bundle's target base (webpack chunk
+    // by __proxioXImport against the bundle's target base (webpack chunk
     // URLs are computed, not literals), so the ref itself stays as-is.
-    assert.match(text, /import\(__proxioImport\("http:\/\/127\.0\.0\.1:\d+\/client\.js", '\.\/chunk\.js'\)\)/);
+    assert.match(text, /import\(__proxioXImport\("http:\/\/127\.0\.0\.1:\d+\/client\.js", '\.\/chunk\.js'\)\)/);
     const from = text.match(/from '([^']+)'/)[1];
     assert.equal(fromBase64Url(from.split('?u=')[1]), `http://127.0.0.1:${upstreamPort}/lib/boot.js`);
   });
 
-  it('wraps computed webpack chunk URLs in __proxioImport', async () => {
+  it('wraps computed webpack chunk URLs in __proxioXImport', async () => {
     // The exact bloxd.io failure: chunk URLs are built at runtime as
     // p + u(id) with a ?cache-bust= suffix, never as string literals,
     // so they must be wrapped and resolved against the bundle base.
     const target = `http://127.0.0.1:${upstreamPort}/static/js/webpack.js`;
     const { text } = await get('/proxy?u=' + proxyUrl(target).split('?u=')[1]);
-    assert.match(text, /import\(__proxioImport\("[^"]+", FV\.p\+FV\.u\(258\)\)\)/);
-    assert.match(text, /import\(__proxioImport\("[^"]+", FV\.p\+FV\.u\(106\)\+"[?].*cache-bust.*\+Date\.now\(\)\)\)/);
+    assert.match(text, /import\(__proxioXImport\("[^"]+", FV\.p\+FV\.u\(258\)\)\)/);
+    assert.match(text, /import\(__proxioXImport\("[^"]+", FV\.p\+FV\.u\(106\)\+"[?].*cache-bust.*\+Date\.now\(\)\)\)/);
     assert.ok(!/import\(FV\.p/.test(text), 'no bare computed import remains');
   });
 
@@ -241,20 +241,20 @@ describe('proxy engine', () => {
     };
     const decode = (proxyRef) => fromBase64Url(proxyRef.split('?u=')[1]);
 
-    // Main bundle: dynamic imports are wrapped in __proxioImport with
+    // Main bundle: dynamic imports are wrapped in __proxioXImport with
     // the bundle's target base; static `from` imports are rewritten
     // server-side to /proxy?u=<target>.
     const main = await fetchProxied(`${base}/static/js/main.js`);
-    const wrap = main.match(/import\(__proxioImport\("([^"]+)", '([^']+)'\)\)/);
+    const wrap = main.match(/import\(__proxioXImport\("([^"]+)", '([^']+)'\)\)/);
     assert.equal(wrap[1], `${base}/static/js/main.js`);
     assert.equal(wrap[2], './chunk.js');
     assert.equal(decode(main.match(/from '([^']+)'/)[1]), `${base}/lib/boot.js`);
 
     // Resolve the wrapped ref against the baked base (what the shim's
-    // __proxioImport does at runtime) and fetch the chunk: its own
+    // __proxioXImport does at runtime) and fetch the chunk: its own
     // imports are wrapped the same way.
     const chunk = await fetchProxied(new URL(wrap[2], wrap[1]).href);
-    const nestedWrap = chunk.match(/import\(__proxioImport\("([^"]+)", '([^']+)'\)\)/);
+    const nestedWrap = chunk.match(/import\(__proxioXImport\("([^"]+)", '([^']+)'\)\)/);
     assert.equal(nestedWrap[1], `${base}/static/js/chunk.js`);
     assert.equal(await fetchProxied(new URL(nestedWrap[2], nestedWrap[1]).href), 'export const ready = true;');
   });
@@ -289,13 +289,13 @@ describe('proxy engine', () => {
 
   it('site-data lists (without values) and clears cookies per host', async () => {
     // Fetch the mock root: it sets session=abc123, and the response
-    // carries the proxio_sid cookie the API calls need.
+    // carries the proxio_x_sid cookie the API calls need.
     const target = `http://127.0.0.1:${upstreamPort}/`;
     const first = await fetch(base + '/proxy?u=' + proxyUrl(target).split('?u=')[1], { redirect: 'manual' });
     await first.text();
     const setCookie = first.headers.get('set-cookie') || '';
     const sid = setCookie.split(';')[0];
-    assert.match(sid, /^proxio_sid=/);
+    assert.match(sid, /^proxio_x_sid=/);
 
     const listed = await fetch(`${base}/api/site-data?host=127.0.0.1`, { headers: { cookie: sid } });
     assert.equal(listed.status, 200);
@@ -318,10 +318,10 @@ describe('proxy engine', () => {
     assert.deepEqual((await after.json()).cookies, []);
   });
 
-  it('honours the proxio_lang=auto opt-out cookie', async () => {
+  it('honours the proxio_x_lang=auto opt-out cookie', async () => {
     const target = `http://127.0.0.1:${upstreamPort}/echo-headers`;
     const res = await fetch(base + '/proxy?u=' + proxyUrl(target).split('?u=')[1], {
-      headers: { 'accept-language': 'fr-FR,fr;q=0.9', cookie: 'proxio_lang=auto' },
+      headers: { 'accept-language': 'fr-FR,fr;q=0.9', cookie: 'proxio_x_lang=auto' },
       redirect: 'manual',
     });
     const seen = JSON.parse(await res.text());
@@ -410,7 +410,7 @@ describe('rewriter unit', () => {
 
   it('does not inject the shim into SVG documents', () => {
     const out = rewriteBody('svg', '<svg xmlns="http://www.w3.org/2000/svg"><a href="https://example.com/pic"><text>hi</text></a></svg>', 'https://example.com/');
-    assert.ok(!out.includes('__PROXIO_ORIGIN__'), 'no shim markers in SVG');
+    assert.ok(!out.includes('__PROXIO_X_ORIGIN__'), 'no shim markers in SVG');
     assert.match(out, /href="\/proxy\?u=/);
   });
   it('rewriteJsImports proxies dynamic and static import specifiers', () => {
@@ -420,7 +420,7 @@ describe('rewriter unit', () => {
     );
     // Dynamic import() is wrapped with the bundle's target base; the
     // runtime shim resolves the ref against it.
-    assert.ok(out.includes(`import(__proxioImport("https://bloxd.io/static/js/main.js", './chunk-42.js'))`));
+    assert.ok(out.includes(`import(__proxioXImport("https://bloxd.io/static/js/main.js", './chunk-42.js'))`));
     const rel = out.match(/from\s*'([^']+)'/)[1];
     assert.equal(fromBase64Url(rel.split('?u=')[1]), 'https://bloxd.io/static/lib/util.js');
     const abs = out.match(/from\s*'([^']+)'/g);
@@ -438,8 +438,8 @@ describe('rewriter unit', () => {
       'import(FV.p+FV.u(258));import(FV.p+FV.u(106)+"?cache-bust="+Date.now());',
       'https://bloxd.io/static/js/teh2lt.main.de3f7299.js',
     );
-    assert.ok(out.includes('import(__proxioImport("https://bloxd.io/static/js/teh2lt.main.de3f7299.js", FV.p+FV.u(258)))'));
-    assert.ok(out.includes('import(__proxioImport("https://bloxd.io/static/js/teh2lt.main.de3f7299.js", FV.p+FV.u(106)+"?cache-bust="+Date.now()))'));
+    assert.ok(out.includes('import(__proxioXImport("https://bloxd.io/static/js/teh2lt.main.de3f7299.js", FV.p+FV.u(258)))'));
+    assert.ok(out.includes('import(__proxioXImport("https://bloxd.io/static/js/teh2lt.main.de3f7299.js", FV.p+FV.u(106)+"?cache-bust="+Date.now()))'));
     assert.ok(!out.includes('import(FV.p'), 'computed import must be wrapped, not left bare');
   });
 
@@ -451,7 +451,7 @@ describe('rewriter unit', () => {
       'https://example.com/app/main.js',
     );
     assert.ok(out.includes("/import\\('([^']+)'\\)/g"), 'regex literal untouched');
-    assert.ok(out.includes(`import(__proxioImport("https://example.com/app/main.js", './real.js'))`));
+    assert.ok(out.includes(`import(__proxioXImport("https://example.com/app/main.js", './real.js'))`));
   });
 
   it('rewriteJsImports wraps the real bloxd.io webpack loader after division and regexes', () => {
@@ -467,8 +467,8 @@ describe('rewriter unit', () => {
       'https://bloxd.io/static/js/teh2lt.main.de3f7299.js',
     );
     assert.ok(
-      out.includes('import(__proxioImport("https://bloxd.io/static/js/teh2lt.main.de3f7299.js", "../../" + FV.u(kV)))'),
-      'webpack loader import must be wrapped in __proxioImport',
+      out.includes('import(__proxioXImport("https://bloxd.io/static/js/teh2lt.main.de3f7299.js", "../../" + FV.u(kV)))'),
+      'webpack loader import must be wrapped in __proxioXImport',
     );
     assert.ok(!out.includes('import("../../"'), 'no bare import( left');
     // Division and the regex literal survive verbatim.
@@ -483,7 +483,7 @@ describe('rewriter unit', () => {
       'const s = `a${`b${x}c`}d`; import("./chunk.js");',
       'https://example.com/app/main.js',
     );
-    assert.ok(out.includes('import(__proxioImport("https://example.com/app/main.js", "./chunk.js"))'));
+    assert.ok(out.includes('import(__proxioXImport("https://example.com/app/main.js", "./chunk.js"))'));
   });
 
   it('rewriteCssUrls resolves relative urls', () => {

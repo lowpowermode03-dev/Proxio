@@ -7,7 +7,7 @@
  *
  *  - fetch() / XMLHttpRequest are routed through /proxy
  *  - relative URLs are resolved against the ORIGINAL page URL (the browser
- *    only sees the Proxio origin, so native resolution would be wrong)
+ *    only sees the Proxio-X origin, so native resolution would be wrong)
  *  - WebSocket connects via /proxy-ws
  *  - Worker / SharedWorker scripts are loaded through a proxied blob
  *    bootstrap that reroutes fetch/XHR/importScripts inside the worker
@@ -15,14 +15,14 @@
  *  - dynamically-created anchors / forms / window.open() are rewritten
  *  - a MutationObserver rewrites src/href on elements added by scripts
  *  - service worker registration is refused: a worker running against
- *    the Proxio origin would intercept fetch below this shim and break
+ *    the Proxio-X origin would intercept fetch below this shim and break
  *    the proxy for the whole page
  *
  * Everything is best-effort and wrapped in try/catch so a shim failure can
  * never blank the page. This shim does not remove any security policy — it
  * only changes where this page's own requests are sent.
  *
- * Debugging: set `window.__proxioDebug = true` (before or after load) to
+ * Debugging: set `window.__proxioXDebug = true` (before or after load) to
  * have caught errors logged instead of swallowed — a typo in one override
  * would otherwise fail silently, with only "that one thing quietly does
  * not get proxied" as a symptom.
@@ -32,9 +32,9 @@ const SHIM = `
   try {
     // Defined first so the outer catch can always use it.
     function dbg(e) {
-      try { if (window.__proxioDebug) console.warn('[Proxio shim]', e); } catch (x) {}
+      try { if (window.__proxioXDebug) console.warn('[Proxio-X shim]', e); } catch (x) {}
     }
-    var PAGE = window.__PROXIO_PAGE_URL__ || location.href;
+    var PAGE = window.__PROXIO_X_PAGE_URL__ || location.href;
     function b64url(str) {
       var b = btoa(unescape(encodeURIComponent(str)));
       return b.replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
@@ -43,12 +43,12 @@ const SHIM = `
       return !u || /^(data|blob|javascript|mailto|tel|sms|about):/i.test(u) || u.charAt(0) === '#';
     }
     function accessToken() {
-      try { return sessionStorage.getItem('proxio_token') || ''; } catch (e) { return ''; }
+      try { return sessionStorage.getItem('proxio_x_token') || ''; } catch (e) { return ''; }
     }
     function prox(u) {
       try {
         if (skip(u)) return u;
-        // Already proxied, or an absolute URL pointing at the Proxio
+        // Already proxied, or an absolute URL pointing at the Proxio-X
         // origin itself: leave it alone. (Relative /proxy?u=… values
         // must NOT be re-resolved against the page URL.)
         if (typeof u === 'string' && (u.indexOf('/proxy?') === 0 || u.indexOf('/proxy-ws?') === 0)) return u;
@@ -58,8 +58,8 @@ const SHIM = `
           // A URL built from the proxied page's own address, e.g.
           // new URL('textures/x.png', location.href) or
           // location.href + 'x': the browser resolved it against
-          // /proxy?u=… so it landed on the Proxio origin. Re-root it
-          // on the target origin, unless it is a Proxio internal path.
+          // /proxy?u=… so it landed on the Proxio-X origin. Re-root it
+          // on the target origin, unless it is a Proxio-X internal path.
           if (/^\\/(proxy|proxy-ws|api)(\\?|\\/|$)/.test(abs.pathname)) return u;
           abs = new URL(abs.pathname + abs.search + abs.hash, PAGE);
         }
@@ -73,21 +73,21 @@ const SHIM = `
         if (u.indexOf('/proxy-ws?') === 0 || u.indexOf('/proxy?') === 0) return u;
         var abs = new URL(u, PAGE);
         if (abs.protocol !== 'ws:' && abs.protocol !== 'wss:') return u;
-        if (abs.host === location.host) return u; // already the Proxio host
+        if (abs.host === location.host) return u; // already the Proxio-X host
         var t = accessToken();
         return '/proxy-ws?u=' + b64url(abs.href) + (t ? '&t=' + encodeURIComponent(t) : '');
       } catch (e) { dbg(e); return u; }
     }
-    window.__proxioProxy = prox;
-    window.__proxioProxyWs = proxWs;
+    window.__proxioXProxy = prox;
+    window.__proxioXProxyWs = proxWs;
 
-    // __proxioImport(base, ref): called by rewritten dynamic import()
+    // __proxioXImport(base, ref): called by rewritten dynamic import()
     // calls. Webpack chunk URLs are computed at runtime (p + u(id)),
     // so the server cannot rewrite them as literals; the helper
     // resolves the computed ref against the bundle's target base and
     // returns a /proxy URL. Bare specifiers ('three') pass through so
     // import maps still work.
-    // __proxioImport(base, ref): called by rewritten dynamic import()
+    // __proxioXImport(base, ref): called by rewritten dynamic import()
     // calls. Webpack chunk URLs are computed at runtime (p + u(id)),
     // so the server cannot rewrite them as literals; the helper
     // resolves the computed ref against the bundle's target base and
@@ -95,11 +95,11 @@ const SHIM = `
     // import maps still work. Two webpack shapes need care:
     //  - bare filenames ('teh2lt.258....chunk.js') resolve against the
     //    importing bundle's directory;
-    //  - absolute URLs on the Proxio origin (auto public path was
+    //  - absolute URLs on the Proxio-X origin (auto public path was
     //    derived from the /proxy URL) are re-rooted: '/dir/file.js'
     //    becomes an absolute path on the target origin, '/file.js'
     //    becomes a file in the bundle's directory.
-    function proxioImport(base, ref) {
+    function proxioXImport(base, ref) {
       try {
         if (typeof ref === 'string' && ref.indexOf('/proxy?u=') === 0) return ref;
         var isPath = typeof ref === 'string' && /^(?:\\.{1,2}\\/|\\/\\/|https?:\\/\\/|\\/)/.test(ref);
@@ -123,7 +123,7 @@ const SHIM = `
         return '/proxy?u=' + b64url(abs.href) + (t ? '&t=' + encodeURIComponent(t) : '');
       } catch (e) { dbg(e); return String(ref); }
     }
-    window.__proxioImport = proxioImport;
+    window.__proxioXImport = proxioXImport;
 
     // location.ancestorOrigins reports the chain of embedding origins.
     // Through the proxy it would be empty (the page is top-level in the
@@ -225,7 +225,7 @@ const SHIM = `
     }
 
     // WebSocket: route through /proxy-ws (handshake + raw pipe). The
-    // proxed URL is relative to the Proxio origin, which is exactly
+    // proxed URL is relative to the Proxio-X origin, which is exactly
     // where the browser is.
     if (window.WebSocket) {
       var OrigWS = window.WebSocket;
@@ -241,7 +241,7 @@ const SHIM = `
     }
 
     // Service workers: refuse registration. A service worker installed
-    // against the Proxio origin intercepts fetch below this shim, so
+    // against the Proxio-X origin intercepts fetch below this shim, so
     // proxied requests could bypass /proxy entirely and offline caches
     // would key on the wrong origin. Sites that only use SW for
     // offline/PWA niceties still work; SW-driven fetch interception is
@@ -249,8 +249,8 @@ const SHIM = `
     try {
       if (navigator && navigator.serviceWorker && typeof navigator.serviceWorker.register === 'function') {
         navigator.serviceWorker.register = function () {
-          dbg(new Error('Proxio: service worker registration blocked in proxied pages'));
-          return Promise.reject(new Error('[Proxio] Service workers are disabled in proxied pages.'));
+          dbg(new Error('Proxio-X: service worker registration blocked in proxied pages'));
+          return Promise.reject(new Error('[Proxio-X] Service workers are disabled in proxied pages.'));
         };
         // ready never resolves without an active worker, which hangs
         // pages that await navigator.serviceWorker.ready before
@@ -275,7 +275,7 @@ const SHIM = `
       // URL because inside a worker, relative URLs resolve against the
       // worker's own (blob:) script URL, not the page.
       var lines = [
-        '// Proxio worker bootstrap: routes worker fetch/XHR/importScripts',
+        '// Proxio-X worker bootstrap: routes worker fetch/XHR/importScripts',
         '// through /proxy, then loads the real worker script.',
         'var __PAGE__ = ' + JSON.stringify(PAGE) + ';',
         'function __b64url(s){var b=btoa(unescape(encodeURIComponent(s)));return b.replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"");}',
@@ -289,9 +289,9 @@ const SHIM = `
         '}',
         'if(self.fetch){var __of=self.fetch.bind(self);self.fetch=function(i,init){try{if(typeof i==="string")i=__prox(i);else if(i&&i.url)i=new Request(__prox(i.url),i);}catch(e){}return __of(i,init);};}',
         'if(self.XMLHttpRequest&&self.XMLHttpRequest.prototype.open){var __oo=self.XMLHttpRequest.prototype.open;self.XMLHttpRequest.prototype.open=function(){try{if(arguments[1])arguments[1]=__prox(String(arguments[1]));}catch(e){}return __oo.apply(this,arguments);};}',
-        '// __proxioImport(base, ref): rewritten dynamic import() calls',
+        '// __proxioXImport(base, ref): rewritten dynamic import() calls',
         '// resolve computed chunk URLs against the bundle target base.',
-        'self.__proxioImport=function(base,ref){try{if(typeof ref==="string"&&ref.indexOf("/proxy?u=")===0)return ref;if(typeof ref==="string"&&/^[A-Za-z0-9_@.~-]+[^A-Za-z0-9_@.~-]/.test(ref)){var root=new URL(base).origin+"/"+ref;return self.location.origin+"/proxy?u="+__b64url(root);}var isPath=typeof ref==="string"&&/^(?:\\\\.{1,2}\\\\/|\\\\/\\\\/|https?:\\\\/\\\\/|\\\\/)/.test(ref);if(!isPath&&typeof ref==="string"&&/\\\\.(?:js|mjs|cjs|wasm)(?:[?#].*)?$/.test(ref))isPath=true;if(!isPath)return ref;var abs=new URL(ref,base);if(abs.origin===self.location.origin){var parts=abs.pathname.split("/").filter(Boolean);abs=parts.length>1?new URL(abs.pathname+abs.search+abs.hash,new URL(base).origin):new URL(parts[0]+abs.search+abs.hash,base);}if(abs.protocol!=="http:"&&abs.protocol!=="https:")return String(ref);return self.location.origin+"/proxy?u="+__b64url(abs.href);}catch(e){return String(ref);}};',
+        'self.__proxioXImport=function(base,ref){try{if(typeof ref==="string"&&ref.indexOf("/proxy?u=")===0)return ref;if(typeof ref==="string"&&/^[A-Za-z0-9_@.~-]+[^A-Za-z0-9_@.~-]/.test(ref)){var root=new URL(base).origin+"/"+ref;return self.location.origin+"/proxy?u="+__b64url(root);}var isPath=typeof ref==="string"&&/^(?:\\\\.{1,2}\\\\/|\\\\/\\\\/|https?:\\\\/\\\\/|\\\\/)/.test(ref);if(!isPath&&typeof ref==="string"&&/\\\\.(?:js|mjs|cjs|wasm)(?:[?#].*)?$/.test(ref))isPath=true;if(!isPath)return ref;var abs=new URL(ref,base);if(abs.origin===self.location.origin){var parts=abs.pathname.split("/").filter(Boolean);abs=parts.length>1?new URL(abs.pathname+abs.search+abs.hash,new URL(base).origin):new URL(parts[0]+abs.search+abs.hash,base);}if(abs.protocol!=="http:"&&abs.protocol!=="https:")return String(ref);return self.location.origin+"/proxy?u="+__b64url(abs.href);}catch(e){return String(ref);}};',
       ];
       if (isModule) {
         // Module workers have no importScripts; dynamic import() loads
@@ -313,7 +313,7 @@ const SHIM = `
           // Webpack 5 passes a URL object, not a string, to
           // new Worker(new URL('./chunk.js', import.meta.url), ...) —
           // and import.meta.url inside a proxied bundle resolves
-          // against /proxy?u=..., so the URL lands on the Proxio
+          // against /proxy?u=..., so the URL lands on the Proxio-X
           // origin root and the native constructor loads the SPA
           // fallback (text/html) as the worker entry. Stringify URL
           // objects so they go through prox() like plain strings.
@@ -369,7 +369,7 @@ const SHIM = `
       try {
         if (e.defaultPrevented) return;
         var f = e.target;
-        if (!f || !f.getAttribute || f.getAttribute('data-proxio-submitted')) return;
+        if (!f || !f.getAttribute || f.getAttribute('data-proxio-x-submitted')) return;
         var action = f.getAttribute('action') || PAGE;
         if (/^(data|blob|javascript|mailto|tel|sms|about):/i.test(action)) return;
         var method = (f.getAttribute('method') || 'get').toLowerCase();
@@ -384,7 +384,7 @@ const SHIM = `
           var clone = f.cloneNode(true);
           clone.setAttribute('action', prox(action));
           clone.setAttribute('method', 'post');
-          clone.setAttribute('data-proxio-submitted', '1');
+          clone.setAttribute('data-proxio-x-submitted', '1');
           clone.style.display = 'none';
           document.body.appendChild(clone);
           clone.submit();
@@ -427,7 +427,7 @@ const SHIM = `
                 var v = node.getAttribute && node.getAttribute(attr);
                 // Rewrite relative refs too (resolve against PAGE), not
                 // just absolute ones — relative dynamic srcs must not
-                // load from the Proxio origin.
+                // load from the Proxio-X origin.
                 if (v) { var p = prox(v); if (p !== v) node.setAttribute(attr, p); }
               } catch (e) { dbg(e); }
             });

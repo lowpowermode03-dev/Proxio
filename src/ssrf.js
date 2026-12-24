@@ -100,7 +100,7 @@ async function resolveAndValidate(hostname, { allowPrivate = false } = {}) {
     for (const { address } of addresses) {
       if (isBlockedIP(address)) {
         throw new ProxyError(
-          `Blocked: “${hostname}” resolves to a private or reserved address (${address}). Proxio refuses to fetch internal networks.`,
+          `Blocked: “${hostname}” resolves to a private or reserved address (${address}). Proxio-X refuses to fetch internal networks.`,
           403,
         );
       }
@@ -145,18 +145,18 @@ function validateTargetUrl(raw, { allowPrivate = false, selfOrigin = null } = {}
   if (!url.hostname) throw new ProxyError('The URL has no host.', 400);
   const host = url.hostname.toLowerCase();
   if (host === 'localhost' || BLOCKED_HOST_SUFFIXES.some((s) => host.endsWith(s)) || host === 'broadcasthost') {
-    throw new ProxyError(`Host “${host}” is blocked by Proxio's SSRF protection.`, 403);
+    throw new ProxyError(`Host “${host}” is blocked by Proxio-X's SSRF protection.`, 403);
   }
   if (selfOrigin) {
-    // Prevent proxying Proxio itself (infinite /proxy loops) — the exact
+    // Prevent proxying Proxio-X itself (infinite /proxy loops) — the exact
     // same origin (host + effective port). A different port on the same
     // host is a different service (e.g. a local site on :8080 while
-    // Proxio runs on :3000) and must stay reachable.
+    // Proxio-X runs on :3000) and must stay reachable.
     try {
       const self = new URL(selfOrigin);
       const effectivePort = (u) => Number(u.port || (u.protocol === 'https:' ? 443 : 80));
       if (host === self.hostname.toLowerCase() && effectivePort(url) === effectivePort(self)) {
-        throw new ProxyError('Proxio cannot proxy itself.', 400);
+        throw new ProxyError('Proxio-X cannot proxy itself.', 400);
       }
     } catch (e) {
       if (e instanceof ProxyError) throw e;

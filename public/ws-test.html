@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Proxio WebSocket test</title>
+<title>Proxio-X WebSocket test</title>
 <style>
   body { background: #0a0a0a; color: #f5f5f5; font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
          margin: 0; padding: 20px; max-width: 640px; }
@@ -20,8 +20,8 @@
 </style>
 </head>
 <body>
-<h1>Proxio WebSocket test</h1>
-<p>This page opens a WebSocket <strong>through Proxio</strong> (<code>/proxy-ws</code>) to a public
+<h1>Proxio-X WebSocket test</h1>
+<p>This page opens a WebSocket <strong>through Proxio-X</strong> (<code>/proxy-ws</code>) to a public
 echo server and reports the result here — no DevTools needed. A second button tests the
 echo server directly (control: if the direct one fails too, the echo service is down,
 not the proxy).</p>
@@ -55,7 +55,7 @@ Proxy URL: <code id="proxy-url"></code></p>
     try { ws = new WebSocket(url); }
     catch (e) { log('[' + label + '] threw: ' + e.message, 'bad'); return; }
     var settled = false, timer = null;
-    var probe = 'proxio-ws-test-' + Date.now();
+    var probe = 'proxio-x-ws-test-' + Date.now();
     ws.onopen = function () {
       settled = true;
       log('[' + label + '] OPEN — handshake accepted (101), sending probe…', 'ok');

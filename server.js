@@ -15,7 +15,7 @@ function createApp() {
   app.set('trust proxy', 1);
 
   app.get('/api/health', (req, res) => {
-    res.json({ ok: true, name: 'Proxio', version: '1.0.0', uptime: process.uptime() });
+    res.json({ ok: true, name: 'Proxio-X', version: '1.0.0', uptime: process.uptime() });
   });
 
   app.post('/api/cookies/clear', express.json({ limit: '10kb' }), clearCookies);
@@ -41,13 +41,13 @@ function createApp() {
   // browsers (no DevTools) verifying upgrade support on the host.
   app.get('/ws-test', (req, res) => res.sendFile(path.join(__dirname, 'public', 'ws-test.html')));
 
-  // Static Proxio UI (public/). Index, styles, app.js, favicon.
+  // Static Proxio-X UI (public/). Index, styles, app.js, favicon.
   app.use(express.static(path.join(__dirname, 'public'), {
     maxAge: process.env.NODE_ENV === 'production' ? '1h' : 0,
     setHeaders(res, filePath) {
       // Never serve a stale UI — the app is a small static bundle.
       if (/\.(html|js|css|svg)$/.test(filePath)) res.set('Cache-Control', 'no-cache');
-      // Proxio's own shell only: keep it out of third-party frames and
+      // Proxio-X's own shell only: keep it out of third-party frames and
       // prevent MIME-sniffing. /proxy responses are handled separately.
       res.set('X-Content-Type-Options', 'nosniff');
       res.set('X-Frame-Options', 'DENY');
@@ -67,9 +67,9 @@ function createApp() {
   // static file in a serverless bundle) crash the function invocation.
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {
-    console.error('[Proxio] unhandled error:', err);
+    console.error('[Proxio-X] unhandled error:', err);
     if (res.headersSent) return;
-    res.status(500).type('text/plain').send('Internal Proxio error. Please try again.');
+    res.status(500).type('text/plain').send('Internal Proxio-X error. Please try again.');
   });
 
   return app;
@@ -79,7 +79,7 @@ function start() {
   const app = createApp();
   const server = app.listen(config.port, config.host, () => {
     // eslint-disable-next-line no-console
-    console.log(`\n  ◈ PROXIO — Your Web. Your Freedom.\n  ➜  http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${config.port}\n`);
+    console.log(`\n  ◈ PROXIO_X — Your Web. Your Freedom.\n  ➜  http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${config.port}\n`);
   });
   attachWebSocket(server);
   return server;

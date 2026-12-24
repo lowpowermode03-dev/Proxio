@@ -1,4 +1,4 @@
-# Proxio on Wasmer Edge — deploy from the website only
+# Proxio-X on Wasmer Edge — deploy from the website only
 
 This is the **no-CLI** path: no `wasmer` install, no `wasmer login`,
 no owner/username to type anywhere. Everything happens in the
@@ -17,12 +17,12 @@ automatically.
 5. Pick `lowpowermode03-dev/Proxio` and set the production branch to
    **`main`**.
 6. Leave the build settings empty. Wasmer reads `app.yaml` from the
-   repo (app name `proxio`, a single pinned region, and an
+   repo (app name `proxio-x`, a single pinned region, and an
    `/api/health` health check) and detects Node from `package.json`
    (`npm start`). There is no `owner` field to fill in — the app is
    created under your signed-in account.
-7. Click **Deploy**. You get `https://proxio.wasmer.app`, or
-   `https://proxio-<your-username>.wasmer.app` if the plain name is
+7. Click **Deploy**. You get `https://proxio-x.wasmer.app`, or
+   `https://proxio-x-<your-username>.wasmer.app` if the plain name is
    taken by someone else.
 
 After that, merging a PR into `main` redeploys automatically. No
@@ -49,9 +49,9 @@ no CLI needed.
    Website" option in the share sheet and retry.
 4. Pick `lowpowermode03-dev/Proxio`, production branch **`main`**.
    Leave build settings empty (as on PC).
-5. Tap **Deploy** and wait for the build to finish. If `proxio` is
+5. Tap **Deploy** and wait for the build to finish. If `proxio-x` is
    already taken by an earlier deployment, you'll get
-   `proxio-<your-username>.wasmer.app` instead — that's fine.
+   `proxio-x-<your-username>.wasmer.app` instead — that's fine.
 
 Then run the [Verify](#verify) steps: `/api/health` should return
 `{"ok":true,...}`, and the DevTools WS filter should show `101`
@@ -63,18 +63,18 @@ Wasmer Edge Node.js support is **beta**, powered by
 [Edge.js](https://wasmer.io/posts/edgejs-safe-nodejs-using-wasm-sandbox)
 on QuickJS. As of this writing:
 
-- **Node 24.x only**, QuickJS only (V8 still in testing). Proxio
+- **Node 24.x only**, QuickJS only (V8 still in testing). Proxio-X
   works on Node 22 locally, so `package.json` declares `>=22`; Node 24
-  satisfies it. Proxio does not use `node:cluster`, which is the one
+  satisfies it. Proxio-X does not use `node:cluster`, which is the one
   Node module Wasmer flags as unavailable.
 - **DNS and TLS are well covered.** Edge.js reports `node:dns` 18/18,
   `node:tls` 195/195 and `node:crypto` 150/150 in its Node test-suite
-  run, which is a good basis for Proxio's SSRF-validated DNS lookups
+  run, which is a good basis for Proxio-X's SSRF-validated DNS lookups
   and upstream HTTPS. This still needs an on-platform test (see
   [Verify](#verify)).
 - **The cookie jar is in-memory and per-instance.** Wasmer instances
   are stateless/ephemeral: they are spun up on demand and shut down
-  when idle. Proxio's server-side cookies therefore survive only
+  when idle. Proxio-X's server-side cookies therefore survive only
   while an instance stays warm and is not rescaled. `app.yaml` pins a
   single region to keep traffic on one set of instances, which
   helps, but do not treat Wasmer as a session-persistent host. A
@@ -87,7 +87,7 @@ on QuickJS. As of this writing:
   instance per request and cannot carry upgrades. Node apps run via
   `npm start` listening on `$PORT` — the persistent model — and this
   repo has no `wasmer.toml`/WCGI runner, so the deployment is not in
-  WCGI mode. Proxio attaches its `/proxy-ws` upgrade handler to the
+  WCGI mode. Proxio-X attaches its `/proxy-ws` upgrade handler to the
   HTTP server, so WebSockets should work while an instance is warm;
   verify with the [Verify](#verify) steps. If they fail, first
   confirm the app is still running as a persistent server and not
@@ -102,7 +102,7 @@ Wasmer. Verify before relying on them.
 
 Sign-in note: Wasmer Edge IPs are datacenter IPs, and sites like
 Google commonly challenge sign-ins from them (CAPTCHA, "browser may
-not be secure"). Proxio forwards your real browser User-Agent and
+not be secure"). Proxio-X forwards your real browser User-Agent and
 keeps cookies server-side per domain, which helps, but it cannot
 defeat those anti-abuse checks — see the Limitations section of the
 README.
@@ -112,7 +112,7 @@ README.
 After the first deploy, check each of these before trusting the
 deployment:
 
-1. `https://<your-app>.wasmer.app/` loads the Proxio UI.
+1. `https://<your-app>.wasmer.app/` loads the Proxio-X UI.
 2. `https://<your-app>.wasmer.app/api/health` returns `{"ok":true,...}`.
 3. Browse a friendly, proxy-friendly site (e.g. `https://example.com`)
    through the proxy — the page renders through `/proxy`.

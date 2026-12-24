@@ -1,8 +1,8 @@
 'use strict';
 
 // Env must be set BEFORE loading the server (config is read at require time).
-process.env.PROXIO_ALLOW_PRIVATE = 'true';
-process.env.PROXIO_PROXY_RATE_LIMIT = '1000';
+process.env.PROXIO_X_ALLOW_PRIVATE = 'true';
+process.env.PROXIO_X_PROXY_RATE_LIMIT = '1000';
 
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -12,7 +12,7 @@ const { createApp } = require('../server');
 const { createZip } = require('../src/zip');
 const { proxyUrl } = require('../src/rewriter');
 
-let upstream, proxio, upstreamPort, base;
+let upstream, proxioX, upstreamPort, base;
 
 before(async () => {
   upstream = http.createServer((req, res) => {
@@ -51,13 +51,13 @@ before(async () => {
   await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
   upstreamPort = upstream.address().port;
 
-  proxio = createApp().listen(0, '127.0.0.1');
-  await new Promise((r) => proxio.once('listening', r));
-  base = `http://127.0.0.1:${proxio.address().port}`;
+  proxioX = createApp().listen(0, '127.0.0.1');
+  await new Promise((r) => proxioX.once('listening', r));
+  base = `http://127.0.0.1:${proxioX.address().port}`;
 });
 
 after(async () => {
-  await new Promise((r) => proxio.close(r));
+  await new Promise((r) => proxioX.close(r));
   await new Promise((r) => upstream.close(r));
 });
 
