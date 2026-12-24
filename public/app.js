@@ -891,6 +891,7 @@ function homeHtml(tab) {
   return `
   <div class="home">
     <div class="home-brand"><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#111111"/><g fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"><path d="M20 20h24a6 6 0 0 1 6 6v6a10 10 0 0 1-10 10H28a8 8 0 0 1-8-8v-8a8 8 0 0 1 8-8h4"/><circle cx="44" cy="42" r="5" fill="#fff" stroke="none"/></g></svg>Proxio-X</div>
+    <div class="home-greet"><b>${greet}</b> · ${today}</div>
     <form class="home-search" data-home-search>
       <label class="box big">
         <span class="engine">
@@ -1370,7 +1371,7 @@ function wireEvents() {
     $('#btnClearAddress').classList.toggle('hidden', !e.target.value));
   $('#addressBar').addEventListener('focus', (e) => e.target.select());
 
-  // Pencil FAB + popover
+  // Settings gear FAB + drawer
   $('#penBtn').addEventListener('click', (e) => { e.stopPropagation(); $('#pop').hidden ? openPop() : closePop(); });
   $$('#themeSeg button').forEach((b) => b.addEventListener('click', () => {
     settings.theme = b.dataset.themeVal; saveSettings(); applySettings();

@@ -6,7 +6,7 @@
   <meta name="description" content="Proxio-X — a proxy-backed browser. Pages load through the Proxio-X server.">
   <title>Proxio-X</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css?v=10">
+  <link rel="stylesheet" href="/styles.css?v=11">
 </head>
 <body>
   <!-- Splash: shown on every load, fades out automatically. -->
@@ -158,66 +158,96 @@
     <div id="viewport"></div>
   </div>
 
-  <!-- Customize / settings popover (pencil FAB) -->
-  <button id="penBtn" class="pen" title="Customize" aria-label="Customize" aria-haspopup="dialog" aria-expanded="false">
-    <svg class="ic"><use href="#i-pencil"/></svg>
+  <!-- Settings drawer (gear FAB) -->
+  <button id="penBtn" class="pen" title="Settings" aria-label="Settings" aria-haspopup="dialog" aria-expanded="false">
+    <svg class="ic"><use href="#i-gear"/></svg>
   </button>
 
-  <div id="pop" class="pop" role="dialog" aria-label="Customize" hidden>
-    <h3>Appearance</h3>
-    <div class="seg" id="themeSeg" role="radiogroup" aria-label="Theme">
-      <button data-theme-val="light" role="radio">Light</button>
-      <button data-theme-val="dark" role="radio">Dark</button>
-      <button data-theme-val="system" role="radio">System</button>
-    </div>
-    <h3>Background</h3>
-    <div class="swatches" id="bgSwatches"></div>
-    <div class="row2">
-      <label class="btn">Colour <input type="color" id="bgColor" value="#0a0a0a" aria-label="Pick a background colour"></label>
-      <label class="btn">Upload <input type="file" id="bgUpload" accept="image/*" hidden></label>
-    </div>
-    <p class="msg" id="bgMsg" role="status"></p>
-    <h3>Search</h3>
-    <label class="check-row"><input type="checkbox" id="setForceEnglish" checked> Force English (fix French Google)</label>
-    <select id="setEngine" aria-label="Default search engine">
-      <option value="google">Google</option>
-      <option value="duckduckgo">DuckDuckGo</option>
-      <option value="bing">Bing</option>
-      <option value="brave">Brave Search</option>
-      <option value="yahoo">Yahoo</option>
-      <option value="yandex">Yandex</option>
-      <option value="ecosia">Ecosia</option>
-    </select>
-    <h3>Safety &amp; privacy</h3>
-    <label class="check-row"><input type="checkbox" id="setHttpsOnly" checked> Always use HTTPS</label>
-    <label class="check-row"><input type="checkbox" id="setVirusProtection" checked> Virus protection (warn on risky sites)</label>
-    <label class="check-row"><input type="checkbox" id="setBlockPopups" checked> Block pop-ups</label>
-    <p class="hint" id="protectionStatus">Ad &amp; tracker blocking and executable-download blocking are on (server-side). Trackers blocked: <b id="statTrackers">0</b> · Executables blocked: <b id="statExecs">0</b></p>
-    <div class="blocklist">
-      <label class="blocklist-label" for="blocklistInput">Blocked sites</label>
-      <div class="blocklist-row">
-        <input id="blocklistInput" type="text" placeholder="example.com" spellcheck="false" autocomplete="off">
-        <button class="btn small" id="btnAddBlocklist" type="button">Add</button>
+  <div id="scrim" hidden></div>
+
+  <div id="pop" class="drawer settings-drawer" role="dialog" aria-label="Settings" hidden>
+    <div class="drawer-head">
+      <h2>Settings</h2>
+      <div class="drawer-head-actions">
+        <button class="icon-btn" data-close-settings aria-label="Close settings"><svg class="ic"><use href="#i-x"/></svg></button>
       </div>
-      <ul id="blocklistList" class="blocklist-list"></ul>
     </div>
-    <h3>Privacy dashboard</h3>
-    <p class="hint" id="privacyStats">History: — · Bookmarks: — · Tabs: —</p>
-    <h3>Extensions</h3>
-    <div class="btn-row"><button class="btn" id="btnOpenExtensions" type="button">Manage extensions</button></div>
-    <p class="hint" id="extCount">0 extensions installed</p>
-    <h3>Privacy &amp; data</h3>
-    <label class="check-row"><input type="checkbox" id="setHistory"> Save browsing history</label>
-    <label class="check-row"><input type="checkbox" id="setRememberTabs"> Restore open tabs on start</label>
-    <label class="check-row"><input type="checkbox" id="setAnimations" checked> Enable animations</label>
-    <div class="btn-row">
-      <button class="btn" id="btnClearHistory">Clear history</button>
-      <button class="btn danger" id="btnClearAll">Clear everything</button>
+    <div class="drawer-body">
+      <section class="settings-section">
+        <h3>Appearance</h3>
+        <div class="seg" id="themeSeg" role="radiogroup" aria-label="Theme">
+          <button data-theme-val="light" role="radio">Light</button>
+          <button data-theme-val="dark" role="radio">Dark</button>
+          <button data-theme-val="system" role="radio">System</button>
+        </div>
+        <h3>Background</h3>
+        <div class="swatches" id="bgSwatches"></div>
+        <div class="row2">
+          <label class="btn">Colour <input type="color" id="bgColor" value="#0a0a0a" aria-label="Pick a background colour"></label>
+          <label class="btn">Upload <input type="file" id="bgUpload" accept="image/*" hidden></label>
+        </div>
+        <p class="msg" id="bgMsg" role="status"></p>
+      </section>
+
+      <section class="settings-section">
+        <h3>Search</h3>
+        <label class="check-row"><span class="cr-label">Force English (fix French Google)</span><span class="switch"><input type="checkbox" id="setForceEnglish" checked><span></span></span></label>
+        <select id="setEngine" aria-label="Default search engine">
+          <option value="google">Google</option>
+          <option value="duckduckgo">DuckDuckGo</option>
+          <option value="bing">Bing</option>
+          <option value="brave">Brave Search</option>
+          <option value="yahoo">Yahoo</option>
+          <option value="yandex">Yandex</option>
+          <option value="ecosia">Ecosia</option>
+        </select>
+      </section>
+
+      <section class="settings-section">
+        <h3>Safety &amp; privacy</h3>
+        <label class="check-row"><span class="cr-label">Always use HTTPS</span><span class="switch"><input type="checkbox" id="setHttpsOnly" checked><span></span></span></label>
+        <label class="check-row"><span class="cr-label">Virus protection (warn on risky sites)</span><span class="switch"><input type="checkbox" id="setVirusProtection" checked><span></span></span></label>
+        <label class="check-row"><span class="cr-label">Block pop-ups</span><span class="switch"><input type="checkbox" id="setBlockPopups" checked><span></span></span></label>
+        <p class="hint" id="protectionStatus">Ad &amp; tracker blocking and executable-download blocking are on (server-side). Trackers blocked: <b id="statTrackers">0</b> · Executables blocked: <b id="statExecs">0</b></p>
+        <div class="blocklist">
+          <label class="blocklist-label" for="blocklistInput">Blocked sites</label>
+          <div class="blocklist-row">
+            <input id="blocklistInput" type="text" placeholder="example.com" spellcheck="false" autocomplete="off">
+            <button class="btn small" id="btnAddBlocklist" type="button">Add</button>
+          </div>
+          <ul id="blocklistList" class="blocklist-list"></ul>
+        </div>
+      </section>
+
+      <section class="settings-section">
+        <h3>Privacy dashboard</h3>
+        <p class="hint" id="privacyStats">History: — · Bookmarks: — · Tabs: —</p>
+      </section>
+
+      <section class="settings-section">
+        <h3>Extensions</h3>
+        <div class="btn-row"><button class="btn" id="btnOpenExtensions" type="button">Manage extensions</button></div>
+        <p class="hint" id="extCount">0 extensions installed</p>
+      </section>
+
+      <section class="settings-section">
+        <h3>Privacy &amp; data</h3>
+        <label class="check-row"><span class="cr-label">Save browsing history</span><span class="switch"><input type="checkbox" id="setHistory"><span></span></span></label>
+        <label class="check-row"><span class="cr-label">Restore open tabs on start</span><span class="switch"><input type="checkbox" id="setRememberTabs"><span></span></span></label>
+        <label class="check-row"><span class="cr-label">Enable animations</span><span class="switch"><input type="checkbox" id="setAnimations" checked><span></span></span></label>
+        <div class="btn-row">
+          <button class="btn" id="btnClearHistory">Clear history</button>
+          <button class="btn danger" id="btnClearAll">Clear everything</button>
+        </div>
+      </section>
+
+      <section class="settings-section">
+        <h3>Features</h3>
+        <p class="hint">24 features, built in.</p>
+        <div id="featureList" class="feature-list"></div>
+        <p class="hint">Proxio-X 1.0.0 — “Your Web. Your Freedom.”<br>Pages are fetched and rewritten by the Proxio-X server. Sites with strict anti-bot checks, passkeys, DRM video, or service workers may not work reliably.</p>
+      </section>
     </div>
-    <h3>Features</h3>
-    <p class="hint">24 features, built in.</p>
-    <div id="featureList" class="feature-list"></div>
-    <p class="hint">Proxio-X 1.0.0 — “Your Web. Your Freedom.”<br>Pages are fetched and rewritten by the Proxio-X server. Sites with strict anti-bot checks, passkeys, DRM video, or service workers may not work reliably.</p>
   </div>
 
   <!-- History panel (slim) -->
@@ -287,6 +317,6 @@
   </dialog>
 
   <div id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=10"></script>
+  <script src="/app.js?v=11"></script>
 </body>
 </html>
