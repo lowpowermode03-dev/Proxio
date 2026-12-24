@@ -1050,9 +1050,6 @@ function syncToolbar() {
   } else if (badge) {
     badge.classList.add('hidden');
   }
-  // Pencil FAB only on the new-tab page, like IProxy.
-  $('#penBtn').classList.toggle('hidden', !isHome);
-  $('#penBtn').setAttribute('aria-expanded', String(!$('#pop').hidden));
 }
 
 /* ── Bookmarks chips ── */
@@ -1132,12 +1129,10 @@ function closeHistory() { $('#historyPanel').hidden = true; syncScrim(); }
 function openPop() {
   closeHistory(); closeExtensions(); closeTasks();
   $('#pop').hidden = false;
-  $('#penBtn').setAttribute('aria-expanded', 'true');
   syncScrim();
 }
 function closePop() {
   $('#pop').hidden = true;
-  $('#penBtn').setAttribute('aria-expanded', 'false');
   syncScrim();
 }
 function openMenu() { $('#menu').hidden = false; $('#btnMenu').setAttribute('aria-expanded', 'true'); }
@@ -1363,7 +1358,7 @@ function wireEvents() {
   $('#btnMenu').addEventListener('click', (e) => { e.stopPropagation(); toggleMenu(); });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#menu') && !e.target.closest('#btnMenu')) closeMenu();
-    if (!e.target.closest('#pop') && !e.target.closest('#penBtn')) closePop();
+    if (!e.target.closest('#pop')) closePop();
     if (!e.target.closest('#pageInfo') && !e.target.closest('#addrIcon')) $('#pageInfo').hidden = true;
     if (!e.target.closest('[data-eng-menu]') && !e.target.closest('[data-eng-btn]')) {
       $$('[data-eng-menu]').forEach((m) => m.hidden = true);
@@ -1412,8 +1407,6 @@ function wireEvents() {
     $('#btnClearAddress').classList.toggle('hidden', !e.target.value));
   $('#addressBar').addEventListener('focus', (e) => e.target.select());
 
-  // Settings gear FAB + drawer
-  $('#penBtn').addEventListener('click', (e) => { e.stopPropagation(); $('#pop').hidden ? openPop() : closePop(); });
   $$('#themeSeg button').forEach((b) => b.addEventListener('click', () => {
     settings.theme = b.dataset.themeVal; saveSettings(); applySettings();
   }));
