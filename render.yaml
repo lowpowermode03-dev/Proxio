@@ -1,0 +1,16 @@
+# Render Blueprint for Proxio-X.
+# Import this repo at https://dashboard.render.com/blueprint (or New +>
+# Web Service, then set the same fields by hand). Free tier: the
+# service spins down after ~15 minutes without traffic; see
+# docs/RENDER.md for the Cloudflare Worker keep-alive that prevents it.
+services:
+  - type: web
+    name: proxio-x
+    runtime: node
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    plan: free
+    envVars:
+      - key: NODE_ENV
+        value: production

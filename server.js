@@ -6,6 +6,7 @@ const config = require('./src/config');
 const { handleProxy, clearCookies, getSiteData, clearSiteData, attachWebSocket, getStats } = require('./src/proxyHandler');
 const { handleDownload, startDownloadJob, downloadJobStatus, downloadJobFile } = require('./src/download');
 const { proxyRateLimit } = require('./src/rateLimit');
+const { listTasks, createTask, deleteTask, taskMessages, sendTaskMessage } = require('./src/bgTasks');
 
 function createApp() {
   const app = express();
@@ -26,6 +27,14 @@ function createApp() {
   // Per-site cookie metadata / clearing for the page-info panel.
   app.get('/api/site-data', getSiteData);
   app.post('/api/site-data/clear', express.json({ limit: '10kb' }), clearSiteData);
+
+  // Background tasks: server-side WebSocket / keep-alive jobs that keep
+  // running after the Proxio-X page or browser tab is closed.
+  app.get('/api/tasks', listTasks);
+  app.post('/api/tasks', express.json({ limit: '10kb' }), createTask);
+  app.delete('/api/tasks/:id', deleteTask);
+  app.get('/api/tasks/:id/messages', taskMessages);
+  app.post('/api/tasks/:id/send', express.json({ limit: '64kb' }), sendTaskMessage);
 
   // The proxy. Rate-limited, SSRF-guarded, server-side rewriting.
   // (Not express.json — bodies are forwarded raw in the handler.)

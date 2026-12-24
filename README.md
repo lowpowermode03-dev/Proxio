@@ -199,12 +199,18 @@ VPS, or Docker**.
 # Docker
 docker build -t proxio-x . && docker run -p 3000:3000 proxio-x
 
-# Render / Railway / Fly: set PORT and run `npm start`.
+# Render: import this repo and Render detects render.yaml (see docs/RENDER.md).
+# Railway / Fly: set PORT and run `npm start`.
 ```
 
 Put it behind HTTPS and, if it is public, set `PROXIO_X_ACCESS_TOKEN` and/or
 host it privately. The rate limiter and cookie jar are per-process — run a
 single instance, or front multiple instances with shared auth.
+
+**Render (free, always-on):** import the repo as a Blueprint — `render.yaml`
+pre-fills build/start/health-check. Free services spin down after ~15 idle
+minutes; a Cloudflare Worker cron pinging `/api/health` every 10 minutes
+keeps it awake. Full guide in `docs/RENDER.md`.
 
 **Vercel:** `api/index.js` exposes the Express app as a serverless function
 for HTTP browsing, but serverless platforms time out long requests, do not
