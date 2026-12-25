@@ -893,7 +893,7 @@ function homeHtml(tab) {
   }
   return `
   <div class="home">
-    <div class="home-brand"><img class="brand-logo" src="/logo.png" alt="" width="36" height="36">Proxio-X</div>
+    <div class="home-brand"><img class="brand-logo" src="/logo.png" alt="Proxio-X" width="56" height="56"></div>
     <form class="home-search" data-home-search>
       <label class="box big">
         <span class="engine">
