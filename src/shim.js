@@ -281,6 +281,33 @@ const SHIM = `
       if (window.HTMLLinkElement) overrideProp(window.HTMLLinkElement.prototype, 'href', prox);
     } catch (e) { dbg(e); }
 
+    // integrity/crossorigin are meaningless on proxied resources (the
+    // rewritten URL is same-origin; the proxy may modify the bytes, so
+    // an SRI hash would always fail and block the resource). Dropping
+    // them here also stops pages from racing a doomed fetch: React sets
+    // integrity before src, and once the load starts, removing the
+    // attribute cannot re-trigger it.
+    function scrubResourceAttrs(el) {
+      try {
+        var tag = el && el.tagName;
+        if (tag !== 'SCRIPT' && tag !== 'LINK') return;
+        if (el.hasAttribute && el.hasAttribute('integrity')) el.removeAttribute('integrity');
+        if (el.hasAttribute && el.hasAttribute('crossorigin')) el.removeAttribute('crossorigin');
+      } catch (e) { dbg(e); }
+    }
+    try {
+      if (window.Element && Element.prototype.setAttribute) {
+        var origSetAttribute2 = Element.prototype.setAttribute;
+        Element.prototype.setAttribute = function (name, value) {
+          try {
+            var lower = typeof name === 'string' ? name.toLowerCase() : '';
+            if ((lower === 'integrity' || lower === 'crossorigin') && this && (this.tagName === 'SCRIPT' || this.tagName === 'LINK')) return undefined;
+          } catch (e) { dbg(e); }
+          return origSetAttribute2.apply(this, arguments);
+        };
+      }
+    } catch (e) { dbg(e); }
+
     // setAttribute bypass: webpack's script-tag chunk loader (and many
     // game engines) set src/href via setAttribute, which never touches
     // the IDL setters wrapped above — the load starts immediately, so
@@ -654,6 +681,7 @@ const SHIM = `
           mutations.forEach(function (m) {
             m.addedNodes.forEach(function (node) {
               if (node.nodeType !== 1) return;
+              scrubResourceAttrs(node);
               ['src', 'href', 'action', 'poster', 'data'].forEach(function (attr) {
                 try {
                   var v = node.getAttribute && node.getAttribute(attr);
@@ -666,6 +694,7 @@ const SHIM = `
               // Leaf elements have no descendants to scan; skip the
               // querySelectorAll call (the expensive part) for them.
               if (node.querySelectorAll && node.children && node.children.length) {
+                node.querySelectorAll('script,link').forEach(scrubResourceAttrs);
                 node.querySelectorAll('a[href],img[src],script[src],iframe[src],link[href],form[action]').forEach(function (el) {
                   ['src', 'href', 'action'].forEach(function (attr) {
                     try {
@@ -687,6 +716,25 @@ const SHIM = `
           else processBatches();
         }
       }).observe(document.documentElement, { childList: true, subtree: true });
+    } catch (e) { dbg(e); }
+
+    // Stylesheet failures are invisible: no console error, nothing in
+    // the network panel, just an unstyled page. A single failed CSS
+    // fetch (cold upstream, TLS hiccup) costs the whole design. Retry
+    // each proxied stylesheet once with a cache-buster before giving up.
+    try {
+      document.addEventListener('error', function (e) {
+        try {
+          var el = e.target;
+          if (!el || el.tagName !== 'LINK' || !el.getAttribute) return;
+          if (String(el.rel || '').toLowerCase().indexOf('stylesheet') === -1) return;
+          var href = el.getAttribute('href');
+          if (!href || href.indexOf('/proxy?') !== 0) return;
+          if (el.__proxioXRetried) return;
+          el.__proxioXRetried = true;
+          el.setAttribute('href', href + '&r=1');
+        } catch (x) {}
+      }, true);
     } catch (e) { dbg(e); }
   } catch (e) { dbg(e); /* never break the page */ }
 })();`;

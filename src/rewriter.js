@@ -80,8 +80,25 @@ function isCaptchaScriptUrl(ref, baseUrl) {
   return false;
 }
 
+function stripResourceLockAttrs(attrs) {
+  // SRI hashes and CORS mode are meaningless — and integrity harmful —
+  // once the URL is rewritten. The proxy may modify the resource bytes
+  // (CSS url() rewriting), which breaks the hash, and the rewritten URL
+  // is same-origin so CORS mode gains nothing. GitHub ships crossorigin
+  // on every stylesheet/script; with it, browsers fetch these as
+  // CORS-mode requests, the one structural difference from the plain
+  // <img> loads that work everywhere. Strip both on script/link.
+  return attrs
+    .replace(/\s+integrity\b\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s+crossorigin\b(\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?/gi, '');
+}
+
 function rewriteAttrRefs(text, baseUrl, makeProxyUrl) {
   let out = text;
+  // Strip SRI/CORS attributes from script/link open tags (script tags
+  // reach this path directly — their bodies are shielded separately —
+  // so the segment-level strip below never sees them).
+  out = out.replace(/<(script|link)\b([^>]*)>/gi, (m, tag, attrs) => `<${tag}${stripResourceLockAttrs(attrs)}>`);
   out = out.replace(
     new RegExp(`(\\b(?:${ATTR_NAMES})\\s*=\\s*)(["'])([^"']*)\\2`, 'gi'),
     (m, prefix, q, ref) => {
