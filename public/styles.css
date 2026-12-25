@@ -227,17 +227,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 
 /* ── Home ── */
 .home{flex:1;overflow-y:auto;display:flex;flex-direction:column;align-items:center;padding:6vh 16px 8vh;scrollbar-width:thin}
-.home > *{animation:homeIn .45s var(--ease) both}
-.home > *:nth-child(2){animation-delay:50ms}
-.home > *:nth-child(3){animation-delay:100ms}
-.home > *:nth-child(4){animation-delay:150ms}
-.home > *:nth-child(5){animation-delay:200ms}
-.home > *:nth-child(6){animation-delay:250ms}
-@keyframes homeIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-.home-brand{display:flex;align-items:center;justify-content:center;gap:13px;font-size:30px;font-weight:700;letter-spacing:-.03em}
-.home-brand .brand-logo{width:48px;height:48px;border-radius:14px;box-shadow:0 12px 32px rgba(0,0,0,.4)}
-.home-greet{margin-top:12px;font-size:15px;color:var(--muted);text-align:center;letter-spacing:.01em}
-.home-greet b{color:var(--ink);font-weight:600}
+.home-brand{display:flex;align-items:center;justify-content:center;gap:10px;font-size:20px;font-weight:650;letter-spacing:-.02em}
+.home-brand .brand-logo{width:36px;height:36px;border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .home-search{width:100%;display:flex;justify-content:center;margin-top:24px}
 .box.big{
   max-width:540px;height:48px;padding:0 8px 0 6px;background:var(--surface-strong);
@@ -335,11 +326,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .drawer-body select:focus{border-color:var(--accent)}
 .settings-section{border-top:1px solid var(--line);padding-top:16px;margin-top:18px}
 .settings-section:first-of-type{border-top:0;padding-top:0;margin-top:0}
-.feature-list{display:grid;gap:0;margin-top:8px}
-.feature-item{display:flex;flex-direction:column;gap:1px;padding:7px 2px;border-top:1px solid var(--line)}
-.feature-item:first-child{border-top:0}
-.feature-item b{font-size:12.5px}
-.feature-item span{font-size:11.5px;color:var(--muted)}
 .blocklist{margin-top:12px}
 .blocklist-label{display:block;font-size:12.5px;color:var(--muted);margin-bottom:6px}
 .blocklist-row{display:flex;gap:6px}
@@ -435,9 +421,7 @@ dialog .row input{flex:1;width:auto;margin-top:0}
 }
 #toast.show{opacity:1;transform:translate(-50%,0)}
 
-/* Tile entrance */
-.tile{animation:tileIn .3s var(--ease) both}
-@keyframes tileIn{from{opacity:0;transform:translateY(6px) scale(.97)}to{opacity:1;transform:none}}
+/* Tile entrance removed — tiles render instantly like Safari favorites */
 
 /* ── Mobile ── */
 html,body{overscroll-behavior:none}
@@ -460,8 +444,7 @@ button{touch-action:manipulation}
   .eng-menu{min-width:184px}
   .home{padding:12px 12px 5vh}
   .home-brand{font-size:17px;gap:7px}
-  .home-brand .brand-logo{width:24px;height:24px;border-radius:7px}
-  .home-greet{font-size:14px;margin-top:7px}
+  .home-brand .brand-logo{width:26px;height:26px;border-radius:7px}
   .home-search{margin-top:16px}
   .tiles{grid-template-columns:repeat(auto-fill,minmax(62px,1fr));gap:4px 6px;margin-top:22px}
   .tile{padding:6px 2px 4px}

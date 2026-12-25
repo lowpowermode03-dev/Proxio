@@ -115,8 +115,8 @@ const DEFAULT_SETTINGS = {
   httpsOnly: true, virusProtection: true, blockPopups: true,
 };
 
-// The 24 built-in features. Shown in Settings → Features; keep this
-// list honest — every entry is implemented in this app.
+// Feature inventory (documentation only — the UI deliberately does not
+// enumerate these; keep the list honest: every entry is implemented).
 const FEATURES = [
   ['Tabbed browsing', 'Multiple tabs, pinned tabs, Ctrl+1–9, wheel switching'],
   ['Bookmarks', 'Bookmark bar, Ctrl+D, import & export'],
@@ -893,8 +893,7 @@ function homeHtml(tab) {
   }
   return `
   <div class="home">
-    <div class="home-brand"><img class="brand-logo" src="/logo.png" alt="" width="32" height="32">Proxio-X</div>
-    <div class="home-greet"><b>${greet}</b> · ${today}</div>
+    <div class="home-brand"><img class="brand-logo" src="/logo.png" alt="" width="36" height="36">Proxio-X</div>
     <form class="home-search" data-home-search>
       <label class="box big">
         <span class="engine">
@@ -911,8 +910,8 @@ function homeHtml(tab) {
       </label>
     </form>
     <div class="tiles" data-tiles>
-      ${visibleShortcuts().slice(0, tab?.showAllTiles ? undefined : 8).map(([name, url], i) => `
-        <div class="tile" data-url="${escapeHtml(url)}" tabindex="0" role="link" draggable="true" title="${escapeHtml(name)}" style="animation-delay:${i * 35}ms">
+      ${visibleShortcuts().slice(0, tab?.showAllTiles ? undefined : 8).map(([name, url]) => `
+        <div class="tile" data-url="${escapeHtml(url)}" tabindex="0" role="link" draggable="true" title="${escapeHtml(name)}">
           <div class="ico"><span class="letter">${escapeHtml(name[0]?.toUpperCase() || '·')}</span><img src="${faviconFor(url)}" alt="" loading="lazy" decoding="async" onload="this.naturalWidth>0 && this.parentNode.classList.add('has-img')" onerror="this.remove()"></div>
           <div class="name">${escapeHtml(name)}</div>
           <div class="actions">
@@ -929,7 +928,7 @@ function homeHtml(tab) {
     </div>
     ${recent.length ? `<div class="recent"><h3>Recently visited</h3>${recent.map((h) =>
       `<button class="recent-item" data-shortcut="${escapeHtml(h.url)}"><img src="${faviconFor(h.url)}" alt="" onerror="this.remove()"><span class="r-main"><span class="r-title">${escapeHtml(h.title || h.url)}</span><br><span class="r-host">${escapeHtml(hostOf(h.url))}</span></span></button>`).join('')}</div>` : ''}
-    <p class="home-foot">Pages load through the Proxio-X server, so sites that block<br>direct embedding can still open here. Not every site will work.</p>
+    <p class="home-foot">Sites with strict anti-bot checks, passkeys, or DRM video may not load.</p>
   </div>`;
 }
 function wireHome(tab) {
@@ -1464,7 +1463,6 @@ function wireEvents() {
     applyExtensions(); renderExtensions(); syncSafetyStats();
     toast(`Extension “${name}” installed`);
   });
-  renderFeatures();
   renderBlocklist();
   syncSafetyStats();
   $('#bgSwatches').addEventListener('click', (e) => {
@@ -1569,13 +1567,6 @@ function wireEvents() {
       else { stopLoading(); closeHistory(); closePop(); closeMenu(); }
     }
   });
-}
-
-/* ── Features list (Settings → Features) ── */
-function renderFeatures() {
-  const el = $('#featureList');
-  if (!el) return;
-  el.innerHTML = FEATURES.map(([name, desc]) => `<div class="feature-item"><b>${escapeHtml(name)}</b><span>${escapeHtml(desc)}</span></div>`).join('');
 }
 
 /* ── Blocklist manager + privacy dashboard ── */
