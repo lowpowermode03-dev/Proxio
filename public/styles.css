@@ -490,16 +490,21 @@ button.net-row:hover,button.net-row.active{background:var(--hover)}
 html,body{overscroll-behavior:none}
 button{touch-action:manipulation}
 @media (max-width:640px){
-  /* Notch/dynamic island: the tab strip sits under the safe area. */
-  .tabs{padding:calc(4px + env(safe-area-inset-top)) 6px 0}
+  /* Notch / dynamic island / rounded corners: with viewport-fit=cover the
+     whole chrome extends under the screen edges, so every row reserves
+     the horizontal insets too — otherwise the rightmost button (the ⋮
+     menu) gets clipped, especially in landscape. */
+  .tabs{padding:calc(4px + env(safe-area-inset-top)) calc(6px + env(safe-area-inset-right)) 0 calc(6px + env(safe-area-inset-left))}
   .tab{height:32px;min-width:64px;flex:1 1 96px;padding:0 5px 0 10px;gap:5px;font-size:11.5px;border-radius:8px 8px 0 0}
   .tab.pinned{max-width:38px}
   .newtab{width:28px;height:28px;margin-bottom:2px}
-  .top{gap:2px;padding:4px 6px 6px}
+  .top{gap:2px;padding:4px calc(6px + env(safe-area-inset-right)) 6px calc(6px + env(safe-area-inset-left))}
+  .marks{padding-left:calc(8px + env(safe-area-inset-left));padding-right:calc(8px + env(safe-area-inset-right))}
+  #privateBanner,#gameHint{padding-left:calc(14px + env(safe-area-inset-left));padding-right:calc(14px + env(safe-area-inset-right))}
   .nav-btns,.toolbar-actions{gap:0}
   .nav-btns .icon-btn{width:30px;height:30px}
-  #addressForm{padding:0 4px}
-  .box{height:34px;padding:0 8px 0 10px;gap:6px}
+  #addressForm{padding:0 4px;min-width:0}
+  .box{height:34px;padding:0 8px 0 10px;gap:6px;min-width:0}
   .box.big{height:46px}
   .box.big input,.box input{font-size:16px} /* prevents iOS auto-zoom on focus */
   .eng-btn{height:28px;padding:0 8px}
@@ -516,29 +521,31 @@ button{touch-action:manipulation}
   .recent{margin-top:22px}
   .recent-item{padding:7px 8px;min-height:38px}
   .home-foot{margin-top:24px;font-size:11px}
-  .page-info{top:auto;left:8px;right:8px;bottom:calc(12px + env(safe-area-inset-bottom));transform:none;width:auto;padding:14px 16px}
-  .find-bar{top:auto;left:8px;right:8px;bottom:calc(12px + env(safe-area-inset-bottom));justify-content:center;padding:3px 5px}
+  .page-info{top:auto;left:calc(8px + env(safe-area-inset-left));right:calc(8px + env(safe-area-inset-right));bottom:calc(12px + env(safe-area-inset-bottom));transform:none;width:auto;padding:14px 16px}
+  .find-bar{top:auto;left:calc(8px + env(safe-area-inset-left));right:calc(8px + env(safe-area-inset-right));bottom:calc(12px + env(safe-area-inset-bottom));justify-content:center;padding:3px 5px}
   .find-bar input{flex:1;min-width:0;width:auto;padding:5px 9px}
-  .drawer{width:min(340px,100vw)}
+  .drawer{width:min(340px,100vw);padding-right:env(safe-area-inset-right)}
   .drawer-body{padding:12px 14px 24px}
-  #menu{min-width:0;width:calc(100vw - 16px);right:8px;padding:6px}
+  #menu{min-width:0;width:calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right));right:calc(8px + env(safe-area-inset-right));padding:6px}
   #menu button{padding:9px 10px;font-size:13px}
   #menu kbd{display:none}
-  #toast{bottom:calc(14px + env(safe-area-inset-bottom));font-size:12.5px;padding:8px 14px}
+  #toast{bottom:calc(14px + env(safe-area-inset-bottom));font-size:12.5px;padding:8px 14px;left:50%;margin-left:calc(env(safe-area-inset-left) / 2 - env(safe-area-inset-right) / 2)}
   #privateBanner,#gameHint{font-size:12px;padding:6px 11px}
-  .reader-close{top:calc(10px + env(safe-area-inset-top));right:12px}
+  .reader-close{top:calc(10px + env(safe-area-inset-top));right:calc(12px + env(safe-area-inset-right))}
   .reader{padding:24px 18px 6vh}
   .reader h1{font-size:24px}
   .reader p{font-size:16px}
   dialog{width:min(92vw,360px)}
   /* DevTools docks to the bottom like Safari's mobile inspector. */
-  .devtools{top:auto;left:0;right:0;bottom:0;width:100vw;max-height:72dvh;border-radius:14px 14px 0 0;border-left:0;border-top:1px solid var(--line);animation:sheetUp .2s var(--ease)}
+  .devtools{top:auto;left:calc(0px + env(safe-area-inset-left));right:calc(0px + env(safe-area-inset-right));bottom:0;width:auto;max-height:72dvh;border-radius:14px 14px 0 0;border-left:0;border-top:1px solid var(--line);animation:sheetUp .2s var(--ease);padding-bottom:env(safe-area-inset-bottom)}
   .devtools .drawer-head{padding:8px 10px}
   .dev-tab{padding:6px 9px;font-size:12px}
   .dev-snippet{max-width:110px}
   /* Small phones (iPhone SE and similar): one step tighter. */
   @media (max-width:380px){
     .tab{min-width:58px;flex:1 1 80px}
+    .nav-btns .icon-btn{width:28px;height:28px}
+    #addressForm{padding:0 2px}
     .tiles{grid-template-columns:repeat(auto-fill,minmax(56px,1fr))}
     .tile .ico{width:38px;height:38px}
   }
