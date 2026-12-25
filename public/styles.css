@@ -439,20 +439,26 @@ dialog .row input{flex:1;width:auto;margin-top:0}
 #splash{
   position:fixed;inset:0;z-index:200;background:var(--bg);
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
-  transition:opacity .45s ease;
+  transition:opacity .45s ease,transform .45s ease;
 }
-#splash.hide{opacity:0;pointer-events:none}
+#splash.hide{opacity:0;pointer-events:none;transform:scale(1.04)}
 .splash-mark{
-  width:68px;height:68px;margin-bottom:8px;
+  position:relative;width:68px;height:68px;margin-bottom:8px;
   animation:splashPop .55s var(--ease) both;
 }
-.splash-mark img{width:100%;height:100%;display:block;border-radius:17px;box-shadow:var(--shadow-sm)}
+.splash-mark img{position:relative;width:100%;height:100%;display:block;border-radius:17px;box-shadow:var(--shadow-sm)}
+.splash-glow{
+  position:absolute;inset:-38px;border-radius:50%;pointer-events:none;
+  background:radial-gradient(circle,color-mix(in srgb,var(--accent) 24%,transparent),transparent 68%);
+  animation:splashGlow 2.6s ease-in-out infinite;
+}
+@keyframes splashGlow{0%,100%{opacity:.5;transform:scale(1)}50%{opacity:.95;transform:scale(1.07)}}
 @keyframes splashPop{from{opacity:0;transform:scale(.82)}to{opacity:1;transform:none}}
 .splash-name{font-size:23px;font-weight:700;letter-spacing:-.02em;animation:splashRise .5s var(--ease) .04s both}
 .splash-tag{font-size:13px;color:var(--muted);animation:splashRise .5s var(--ease) .12s both}
 @keyframes splashRise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
-.splash-line{width:130px;height:3px;background:var(--hover2);border-radius:3px;overflow:hidden;margin-top:10px}
-.splash-line span{display:block;height:100%;width:40%;background:var(--accent);animation:splashSlide 1s ease-in-out infinite}
+.splash-line{width:180px;height:3px;background:var(--hover2);border-radius:3px;overflow:hidden;margin-top:14px;animation:splashRise .5s var(--ease) .18s both}
+.splash-line span{display:block;height:100%;width:18%;background:var(--accent);border-radius:3px;transition:width .3s var(--ease)}
 @keyframes splashSlide{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
 
 /* Tile entrance */
@@ -503,6 +509,7 @@ button{touch-action:manipulation}
   #splash .splash-mark{width:54px;height:54px}
   #splash .splash-mark img{border-radius:14px}
   #splash .splash-name{font-size:19px}
+  #splash .splash-line{width:150px}
   #privateBanner,#gameHint{font-size:12px;padding:5px 11px}
   .reader-close{top:calc(10px + env(safe-area-inset-top));right:12px}
   .reader{padding:24px 18px 6vh}
