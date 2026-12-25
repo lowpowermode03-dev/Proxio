@@ -1958,31 +1958,7 @@ function init() {
     }
     refreshTasks();
   })();
-  dismissSplash();
 }
 
-/* Splash: shown on every load, then fades out (or disappears at once
-   when animations are off). Never blocks the UI for long. The progress
-   line creeps forward while waiting and snaps to full on exit. */
-function dismissSplash() {
-  const splash = $('#splash');
-  if (!splash) return;
-  const bar = splash.querySelector('.splash-line span');
-  const creep = bar && settings.animations ? setInterval(() => {
-    const cur = parseFloat(bar.style.width) || 18;
-    bar.style.width = Math.min(cur + 4 + Math.random() * 8, 88) + '%';
-  }, 240) : 0;
-  const hide = () => {
-    clearInterval(creep);
-    if (!settings.animations) { splash.remove(); return; }
-    if (bar) bar.style.width = '100%';
-    splash.classList.add('hide');
-    setTimeout(() => splash.remove(), 520);
-  };
-  if (document.readyState === 'complete') hide();
-  else window.addEventListener('load', hide, { once: true });
-  setTimeout(hide, 1600); // safety net: never trap the user behind it
-  splash.addEventListener('click', hide, { once: true });
-}
 
 init();
