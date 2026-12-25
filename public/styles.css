@@ -37,7 +37,7 @@
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.45;overflow:hidden;letter-spacing:-.01em;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.45;overflow:hidden;letter-spacing:-.01em;-webkit-tap-highlight-color:transparent;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;-webkit-text-size-adjust:100%;accent-color:var(--accent)}
 body.no-animations *{transition:none!important;animation:none!important}
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:0;padding:0}
@@ -81,7 +81,9 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .check-row .cr-label{flex:1;min-width:0}
 .hint{font-size:12px;color:var(--muted);line-height:1.6;margin:12px 2px 4px}
 .msg{min-height:16px;font-size:12px;color:var(--muted);margin:8px 0 0}
-.empty-note{color:var(--muted);font-size:13px;line-height:1.6;padding:8px 6px}
+.empty-note{display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px;color:var(--muted);font-size:13px;line-height:1.6;padding:30px 14px}
+.empty{color:var(--muted);font-size:13px;padding:12px 6px;text-align:center}
+.pi-empty,.pi-loading{padding:10px 2px}
 
 /* ── Shell: floating frosted chrome ── */
 #app{display:flex;flex-direction:column;height:100dvh;padding:14px 16px 0;gap:10px}
@@ -89,7 +91,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   display:flex;align-items:center;gap:6px;padding:6px 7px;
   background:var(--surface);border:1px solid var(--line);border-radius:var(--r-md);
   backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);
-  box-shadow:var(--shadow-sm);overflow-x:auto;scrollbar-width:none;
+  box-shadow:var(--shadow-sm),inset 0 1px 0 var(--line);overflow-x:auto;scrollbar-width:none;
 }
 .tabs::-webkit-scrollbar{display:none}
 #tabs{display:flex;gap:5px;align-items:center;overflow-x:auto;scrollbar-width:none;min-width:0;flex:1}
@@ -128,13 +130,14 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   position:relative;display:flex;align-items:center;gap:8px;padding:6px 7px 6px 5px;
   background:var(--surface);border:1px solid var(--line);border-radius:var(--r-md);
   backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);
-  box-shadow:var(--shadow-sm);z-index:10;
+  box-shadow:var(--shadow-sm),inset 0 1px 0 var(--line);z-index:10;
 }
 .nav-btns,.toolbar-actions{display:flex;align-items:center;gap:2px;flex:none}
 #addressForm{flex:1;display:flex;min-width:0}
 .box{
   flex:1;display:flex;align-items:center;gap:8px;height:38px;padding:0 8px 0 12px;border-radius:var(--r-pill);
-  border:1px solid var(--line);background:var(--field);transition:border-color .2s,background .2s,box-shadow .2s;
+  border:1px solid var(--line);background:var(--field);box-shadow:inset 0 1px 0 var(--line);
+  transition:border-color .2s,background .2s,box-shadow .2s;
 }
 .box:hover{border-color:var(--line-strong)}
 .box:focus-within{border-color:var(--accent);background:var(--surface-strong);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
@@ -160,7 +163,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 @keyframes menuIn{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}
 #menu button{display:flex;align-items:center;gap:9px;width:100%;padding:8px 9px;border-radius:var(--r-sm);text-align:left;font-size:13px;min-width:0}
 #menu button:hover{background:var(--hover2)}
-#menu .ic{width:16px;height:16px;color:var(--muted)}
+#menu .ic{width:16px;height:16px;color:var(--ink);opacity:.6}
 #menu span{flex:1}
 #menu kbd{font:11px system-ui;color:var(--muted);background:var(--field);border:1px solid var(--line);border-radius:5px;padding:1px 5px}
 #menu hr{grid-column:1 / -1;border:0;border-top:1px solid var(--line);margin:5px 6px}
@@ -214,7 +217,9 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .pane iframe{flex:1;width:100%;height:100%;border:0;background:#fff}
 #loadingBar{height:3px;border-radius:3px;overflow:hidden;flex:0 0 auto;opacity:0;transition:opacity .2s}
 #loadingBar.active{opacity:1}
-#loadingBar span{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--ink));transition:width .25s ease}
+#loadingBar span{position:relative;overflow:hidden;display:block;height:100%;width:0;background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 50%,var(--ink)),var(--accent));transition:width .25s ease}
+#loadingBar span::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent);transform:translateX(-100%);animation:barSheen 1.1s linear infinite}
+@keyframes barSheen{to{transform:translateX(100%)}}
 .stuck-overlay{position:absolute;inset:0;z-index:5;display:grid;place-items:center;background:var(--bg);padding:24px}
 .stuck-box{text-align:center;max-width:360px}
 .stuck-title{font-size:17px;font-weight:600;margin:0 0 6px}
@@ -229,9 +234,9 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .home > *:nth-child(5){animation-delay:200ms}
 .home > *:nth-child(6){animation-delay:250ms}
 @keyframes homeIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-.home-brand{display:flex;align-items:center;gap:10px;font-size:22px;font-weight:700;letter-spacing:-.02em}
-.home-brand .brand-logo{width:32px;height:32px;border-radius:9px;box-shadow:var(--shadow-sm)}
-.home-greet{margin-top:10px;font-size:17px;color:var(--muted);text-align:center}
+.home-brand{display:flex;align-items:center;justify-content:center;gap:13px;font-size:30px;font-weight:700;letter-spacing:-.03em}
+.home-brand .brand-logo{width:48px;height:48px;border-radius:14px;box-shadow:0 12px 32px rgba(0,0,0,.4)}
+.home-greet{margin-top:12px;font-size:15px;color:var(--muted);text-align:center;letter-spacing:.01em}
 .home-greet b{color:var(--ink);font-weight:600}
 .home-search{width:100%;display:flex;justify-content:center;margin-top:24px}
 .box.big{
@@ -259,7 +264,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .eng-menu button[aria-checked="true"]::after{content:"✓";margin-left:auto;color:var(--accent);font-size:13px;font-weight:700}
 
 /* Borderless circular tiles on a clean grid */
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:8px 12px;width:min(500px,100%);margin-top:32px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(82px,1fr));gap:10px 14px;width:min(520px,100%);margin-top:36px}
 .tile{
   position:relative;padding:8px 4px 6px;text-align:center;border-radius:var(--r-md);
   cursor:grab;user-select:none;transition:transform .15s var(--ease);
@@ -268,11 +273,11 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .tile.dragging{opacity:.4;cursor:grabbing}
 .tile.drag-over .ico{box-shadow:0 0 0 2px var(--accent)}
 .tile .ico{
-  position:relative;width:52px;height:52px;margin:0 auto 7px;border-radius:50%;display:grid;place-items:center;
-  background:var(--surface-strong);border:1px solid var(--line);font-weight:650;font-size:19px;overflow:hidden;
-  transition:box-shadow .15s,border-color .15s,transform .15s var(--ease);
+  position:relative;width:58px;height:58px;margin:0 auto 7px;border-radius:50%;display:grid;place-items:center;
+  background:var(--surface-strong);border:0;box-shadow:0 2px 8px rgba(0,0,0,.14);font-weight:650;font-size:21px;overflow:hidden;
+  transition:box-shadow .18s,border-color .18s,transform .18s var(--ease);
 }
-.tile:hover .ico{box-shadow:var(--shadow-sm);border-color:var(--line-strong);transform:scale(1.05)}
+.tile:hover .ico{box-shadow:0 10px 26px rgba(0,0,0,.24);transform:scale(1.06)}
 .tile .ico .letter{display:grid;place-items:center}
 .tile .ico.has-img .letter{display:none}
 .tile .ico img{position:absolute;inset:0;margin:auto;width:28px;height:28px;object-fit:contain}
@@ -389,8 +394,10 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .task-item .btn.small{flex:none}
 
 /* ── Dialog ── */
-dialog{border:1px solid var(--line);border-radius:var(--r-lg);background:var(--pop-bg);color:var(--ink);padding:20px;width:min(340px,92vw);box-shadow:var(--shadow)}
-dialog::backdrop{background:rgba(0,0,0,.5);backdrop-filter:blur(3px)}
+dialog{border:1px solid var(--line);border-radius:var(--r-lg);background:var(--pop-bg);color:var(--ink);padding:20px;width:min(340px,92vw);box-shadow:var(--shadow);animation:dialogIn .26s var(--ease)}
+@keyframes dialogIn{from{opacity:0;transform:translateY(10px) scale(.97)}to{opacity:1;transform:none}}
+dialog::backdrop{background:rgba(0,0,0,.5);backdrop-filter:blur(3px);animation:backdropIn .26s ease}
+@keyframes backdropIn{from{opacity:0}to{opacity:1}}
 dialog h2{margin:0 0 16px;font-size:17px;font-weight:700;letter-spacing:-.02em}
 dialog label{display:block;font-size:13px;margin-bottom:13px}
 dialog input,dialog select{display:block;width:100%;margin-top:5px;padding:10px 12px;border-radius:var(--r-md);border:1px solid var(--line);background:var(--field);outline:0}
@@ -441,8 +448,9 @@ dialog .row input{flex:1;width:auto;margin-top:0}
 }
 .splash-mark img{width:100%;height:100%;display:block;border-radius:17px;box-shadow:var(--shadow-sm)}
 @keyframes splashPop{from{opacity:0;transform:scale(.82)}to{opacity:1;transform:none}}
-.splash-name{font-size:23px;font-weight:700;letter-spacing:-.02em}
-.splash-tag{font-size:13px;color:var(--muted)}
+.splash-name{font-size:23px;font-weight:700;letter-spacing:-.02em;animation:splashRise .5s var(--ease) .04s both}
+.splash-tag{font-size:13px;color:var(--muted);animation:splashRise .5s var(--ease) .12s both}
+@keyframes splashRise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .splash-line{width:130px;height:3px;background:var(--hover2);border-radius:3px;overflow:hidden;margin-top:10px}
 .splash-line span{display:block;height:100%;width:40%;background:var(--accent);animation:splashSlide 1s ease-in-out infinite}
 @keyframes splashSlide{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
