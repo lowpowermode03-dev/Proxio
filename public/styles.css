@@ -538,8 +538,16 @@ button{touch-action:manipulation}
   dialog{width:min(92vw,360px)}
   /* DevTools docks to the bottom like Safari's mobile inspector. */
   .devtools{top:auto;left:calc(0px + env(safe-area-inset-left));right:calc(0px + env(safe-area-inset-right));bottom:0;width:auto;max-height:72dvh;border-radius:14px 14px 0 0;border-left:0;border-top:1px solid var(--line);animation:sheetUp .2s var(--ease);padding-bottom:env(safe-area-inset-bottom)}
-  .devtools .drawer-head{padding:8px 10px}
-  .dev-tab{padding:6px 9px;font-size:12px}
+  .devtools .drawer-head{padding:8px 10px;gap:6px}
+  /* Five panels do not fit a phone row: scroll them instead of clipping. */
+  .dev-tabs{overflow-x:auto;scrollbar-width:none;flex:1}
+  .dev-tabs::-webkit-scrollbar{display:none}
+  .dev-tab{flex:none;padding:6px 9px;font-size:12px;white-space:nowrap}
+  .dev-filters{overflow-x:auto;scrollbar-width:none}
+  .dev-filters::-webkit-scrollbar{display:none}
+  /* 16px inputs: iOS zooms the whole page on focus otherwise, which
+     pushes the sheet off-screen and reads as "cut off". */
+  .dev-filters input,.dev-eval input{font-size:16px}
   .dev-snippet{max-width:110px}
   /* Small phones (iPhone SE and similar): one step tighter. */
   @media (max-width:380px){
@@ -574,6 +582,7 @@ button{touch-action:manipulation}
   .btn.small{padding:8px 13px}
   .history-item,.recent-item{min-height:42px}
   #addressBar{font-size:16px}
+  .dev-filters input,.dev-eval input{font-size:16px}
   .eng-btn{min-height:36px}
   .eng-menu button{min-height:38px}
   .switch{width:44px;height:26px}
