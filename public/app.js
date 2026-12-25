@@ -142,6 +142,7 @@ const FEATURES = [
   ['HTTPS enforcement', 'http:// upgrades to https:// automatically'],
   ['Command palette', 'Ctrl+K to jump to tabs, bookmarks, history and actions'],
   ['Reader view', 'Clean article reading mode for any page'],
+  ['Developer tools', 'Console, network, elements, storage and performance inspectors for proxied pages'],
   ['Background tasks', 'Server-side WebSocket & keep-alive tasks that stay online when Proxio-X is closed'],
 ];
 let settings = { ...DEFAULT_SETTINGS };
@@ -1110,13 +1111,13 @@ function syncScrim() {
   const open = !$('#pop').hidden || !$('#historyPanel').hidden || !$('#extPanel').hidden || !$('#taskPanel').hidden;
   $('#scrim').hidden = !open;
 }
-function closeAllDrawers() { closePop(); closeHistory(); closeExtensions(); closeTasks(); }
-function openHistory() { closePop(); closeExtensions(); closeTasks(); $('#historyPanel').hidden = false; renderHistory(); syncScrim(); }
+function closeAllDrawers() { closePop(); closeHistory(); closeExtensions(); closeTasks(); closeDevtools(); }
+function openHistory() { closePop(); closeExtensions(); closeTasks(); closeDevtools(); $('#historyPanel').hidden = false; renderHistory(); syncScrim(); }
 function closeHistory() { $('#historyPanel').hidden = true; syncScrim(); }
 
 /* ── Settings drawer & menu ── */
 function openPop() {
-  closeHistory(); closeExtensions(); closeTasks();
+  closeHistory(); closeExtensions(); closeTasks(); closeDevtools();
   $('#pop').hidden = false;
   syncScrim();
 }
@@ -1309,6 +1310,44 @@ function wireEvents() {
   $('[data-close-extensions]').addEventListener('click', closeExtensions);
   $('[data-close-settings]').addEventListener('click', closePop);
   $('[data-close-tasks]').addEventListener('click', closeTasks);
+  $('[data-close-devtools]').addEventListener('click', closeDevtools);
+  $('#devRefresh').addEventListener('click', refreshDevtools);
+  $('#devClear').addEventListener('click', () => {
+    devState.logs.length = 0;
+    devState.net.length = 0;
+    devState.detailId = null;
+    devState.unread.console = 0;
+    devState.unread.network = 0;
+    updateDevBadges();
+    renderDevConsole();
+    renderDevNet();
+  });
+  $$('#devPanel [data-devtab]').forEach((b) => b.addEventListener('click', () => switchDevTab(b.dataset.devtab)));
+  $('#devEvalForm').addEventListener('submit', submitDevEval);
+  $$('#devLevelSeg button').forEach((b) => b.addEventListener('click', () => {
+    devState.level = b.dataset.level;
+    $$('#devLevelSeg button').forEach((x) => x.setAttribute('aria-checked', String(x === b)));
+    renderDevConsole();
+  }));
+  $('#devConsoleFilter').addEventListener('input', (e) => { devState.logFilter = e.target.value; renderDevConsole(); });
+  $('#devNetFilter').addEventListener('input', (e) => { devState.netFilter = e.target.value; renderDevNet(); });
+  $('#devNet').addEventListener('click', (e) => {
+    const row = e.target.closest('[data-net-id]');
+    if (!row) return;
+    devState.detailId = row.dataset.netId === devState.detailId ? null : row.dataset.netId;
+    renderDevNet();
+  });
+  $('#devElemSearch').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); devElemSearchSubmit(); }
+  });
+  $('#devStore').addEventListener('click', (e) => {
+    const del = e.target.closest('[data-store-del]');
+    if (!del) return;
+    const [kind, ...rest] = del.dataset.storeDel.split(':');
+    const key = rest.join(':');
+    try { devPageWin()?.[kind === 'local' ? 'localStorage' : 'sessionStorage']?.removeItem(key); } catch {}
+    renderDevStorage();
+  });
   $('#btnNewTask').addEventListener('click', openTaskDialog);
   $('#btnOpenTasks').addEventListener('click', openTasks);
   $('#taskForm').addEventListener('submit', submitTaskDialog);
@@ -1375,6 +1414,7 @@ function wireEvents() {
     if (action === 'extensions') openExtensions();
     if (action === 'background-task') openTaskDialog();
     if (action === 'tasks') openTasks();
+    if (action === 'devtools') openDevtools();
     if (action === 'palette') openPalette();
     if (action === 'history') openHistory();
     if (action === 'settings' || action === 'about') openPop();
@@ -1501,6 +1541,10 @@ function wireEvents() {
 
   document.addEventListener('keydown', (e) => {
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '');
+    if (e.key === 'F12' || ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'i')) {
+      e.preventDefault();
+      if (devState.open) closeDevtools(); else openDevtools();
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       $('#palette').hidden ? openPalette() : closePalette();
@@ -1584,7 +1628,7 @@ async function syncSafetyStats() {
 }
 
 /* ── Extensions manager ── */
-function openExtensions() { closePop(); closeHistory(); closeTasks(); renderExtensions(); $('#extPanel').hidden = false; syncScrim(); }
+function openExtensions() { closePop(); closeHistory(); closeTasks(); closeDevtools(); renderExtensions(); $('#extPanel').hidden = false; syncScrim(); }
 function closeExtensions() { $('#extPanel').hidden = true; syncScrim(); }
 function renderExtensions() {
   const installed = loadExtensions();
@@ -1715,7 +1759,7 @@ async function refreshTasks() {
 }
 let taskPollTimer = null;
 function openTasks() {
-  closePop(); closeHistory(); closeExtensions();
+  closePop(); closeHistory(); closeExtensions(); closeDevtools();
   $('#taskPanel').hidden = false;
   refreshTasks();
   clearInterval(taskPollTimer);
@@ -1799,6 +1843,389 @@ async function openTaskViewer(id) {
   clearInterval(viewerTimer);
   viewerTimer = setInterval(poll, 1_000);
 }
+
+/* ── DevTools (console / network / elements / storage) ── */
+const devState = { open: false, tab: 'console', logs: [], net: [], flagTimer: null, level: 'all', logFilter: '', netFilter: '', selNode: null, detailId: null, unread: { console: 0, network: 0, performance: 0 } };
+function devPageDoc() { try { return activeTab()?.iframe?.contentDocument || null; } catch { return null; } }
+function devPageWin() { try { return activeTab()?.iframe?.contentWindow || null; } catch { return null; } }
+function devSetFlag() {
+  try { const w = devPageWin(); if (w) w.__proxioXDev = devState.open; } catch {}
+}
+// Mirror of the shim's devVal for showing eval results.
+function devVal(v, depth = 0) {
+  try {
+    if (v === undefined) return 'undefined';
+    if (v === null) return 'null';
+    const t = typeof v;
+    if (t === 'string') return v;
+    if (t === 'number' || t === 'boolean') return String(v);
+    if (t === 'function') return `ƒ ${(v.name || 'anonymous')}()`;
+    if (v instanceof Error) return `${v.name}: ${v.message}`;
+    if (v instanceof Element) return `<${v.tagName.toLowerCase()}${v.id ? '#' + v.id : ''}>`;
+    if (depth > 2) return Array.isArray(v) ? '[…]' : '{…}';
+    if (Array.isArray(v)) return `[${v.slice(0, 20).map((x) => devVal(x, depth + 1)).join(', ')}]`;
+    const parts = [];
+    for (const k in v) {
+      if (Object.prototype.hasOwnProperty.call(v, k) && parts.length < 20) parts.push(`${k}: ${devVal(v[k], depth + 1)}`);
+    }
+    return `{${parts.join(', ')}}`;
+  } catch { return '[unserializable]'; }
+}
+function pushDevLog(level, text, args) {
+  devState.logs.push({ level, text, args, t: Date.now() });
+  if (devState.logs.length > 500) devState.logs.splice(0, devState.logs.length - 500);
+  if (devState.open && devState.tab === 'console') renderDevConsole();
+  else bumpDevUnread('console');
+}
+function pushDevNet(entry) {
+  const existing = entry.id && devState.net.find((r) => r.id === entry.id);
+  if (existing) Object.assign(existing, entry);
+  else devState.net.push(entry);
+  if (devState.net.length > 500) devState.net.splice(0, devState.net.length - 500);
+  if (devState.open && devState.tab === 'network') renderDevNet();
+  else bumpDevUnread('network');
+}
+function bumpDevUnread(which) {
+  if (!devState.open || devState.tab !== which) devState.unread[which] = (devState.unread[which] || 0) + 1;
+  updateDevBadges();
+}
+function updateDevBadges() {
+  $$('#devPanel [data-devtab]').forEach((b) => {
+    const n = devState.unread[b.dataset.devtab] || 0;
+    const el = b.querySelector('.dev-badge');
+    if (!el) return;
+    el.hidden = !n;
+    el.textContent = n > 99 ? '99+' : String(n);
+  });
+}
+function devTime(ts) {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function renderDevConsole() {
+  const el = $('#devLog');
+  if (!el) return;
+  const q = devState.logFilter.toLowerCase();
+  const rows = devState.logs.filter((l) => {
+    if (devState.level === 'error' && l.level !== 'error') return false;
+    if (devState.level === 'warn' && l.level !== 'warn') return false;
+    if (devState.level === 'log' && (l.level === 'error' || l.level === 'warn')) return false;
+    if (q && !l.text.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  el.innerHTML = rows.map((l) => {
+    const expand = l.args?.some((a) => a.entries)
+      ? `<details class="dev-obj"><summary>▸</summary>${l.args.filter((a) => a.entries).map((a) =>
+          `<div class="dev-obj-entries">${a.entries.map(([k, v]) =>
+            `<div class="dev-kv"><span class="dev-k">${escapeHtml(k)}:</span> <span class="dev-v">${escapeHtml(v)}</span></div>`).join('')}${a.truncated ? '<div class="dev-kv dev-more">…</div>' : ''}</div>`).join('')}</details>`
+      : '';
+    return `<div class="dev-row lv-${escapeHtml(l.level)}"><span class="dev-time">${devTime(l.t)}</span><span class="dev-text">${escapeHtml(l.text)}</span>${expand}</div>`;
+  }).join('') || '<p class="empty-note">Console is empty. Interact with the page, or evaluate JavaScript below.</p>';
+  el.scrollTop = el.scrollHeight;
+}
+function netStatusCls(s) { return s === 0 ? 'bad' : s === 'closed' ? 'warn' : s >= 400 ? 'bad' : s >= 300 ? 'warn' : 'ok'; }
+function renderDevNet() {
+  const el = $('#devNet');
+  if (!el) return;
+  const q = devState.netFilter.toLowerCase();
+  const rows = devState.net.filter((r) => !q || `${r.method} ${r.url} ${r.status}`.toLowerCase().includes(q));
+  el.innerHTML = rows.map((r) =>
+    `<button type="button" class="net-row${r.id === devState.detailId ? ' active' : ''}" data-net-id="${escapeHtml(r.id || '')}" title="${escapeHtml(r.url || '')}"><span class="net-method">${escapeHtml(r.method || 'GET')}</span><span class="net-url">${escapeHtml(r.url || '')}</span>${r.type === 'websocket' ? '<span class="net-type">WS</span>' : ''}<span class="net-status st-${netStatusCls(r.status)}">${escapeHtml(String(r.error ? '✕' : (r.status ?? '')))}</span><span class="net-ms">${r.ms != null ? r.ms + 'ms' : ''}</span></button>`).join('')
+    || '<p class="empty-note">No requests captured yet. Requests made while DevTools is open appear here.</p>';
+  renderDevNetDetail();
+}
+function renderDevNetDetail() {
+  const el = $('#devNetDetail');
+  if (!el) return;
+  const r = devState.net.find((x) => x.id === devState.detailId);
+  if (!r) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  const heads = (label, list) => list?.length
+    ? `<h4 class="dev-h4">${label}</h4>${list.map(([k, v]) => `<div class="dev-kv"><span class="dev-k">${escapeHtml(k)}:</span> <span class="dev-v">${escapeHtml(v)}</span></div>`).join('')}`
+    : '';
+  const frames = r.frames?.length
+    ? `<h4 class="dev-h4">WebSocket frames</h4>${r.frames.map((f) =>
+        `<div class="net-frame${f.dir === 'out' ? ' dir-out' : ''}"><span class="dev-time">${devTime(f.t)}</span><span class="dev-arrow">${f.dir === 'out' ? '↑' : '↓'}</span><span class="dev-v">${escapeHtml(f.text)}</span></div>`).join('')}`
+    : '';
+  const body = r.body != null ? `<h4 class="dev-h4">Response body${r.truncated ? ' (truncated)' : ''}</h4><pre class="dev-body">${escapeHtml(r.body)}</pre>` : '';
+  el.innerHTML = `
+    <div class="dev-net-head"><button type="button" class="icon-btn small" id="devNetClose" aria-label="Close details"><svg class="ic"><use href="#i-x"/></svg></button><b>${escapeHtml(r.method || '')} ${escapeHtml(r.url || '')}</b></div>
+    <div class="dev-kv"><span class="dev-k">Status:</span> <span class="net-status st-${netStatusCls(r.status)}">${escapeHtml(r.error ? `${r.status || ''} ${r.error}` : String(r.status ?? ''))}</span></div>
+    <div class="dev-kv"><span class="dev-k">Type:</span> <span class="dev-v">${escapeHtml(r.type || '—')}</span></div>
+    <div class="dev-kv"><span class="dev-k">Duration:</span> <span class="dev-v">${r.ms != null ? r.ms + 'ms' : '—'}</span></div>
+    ${heads('Request headers', r.reqHeaders)}
+    ${heads('Response headers', r.resHeaders)}
+    ${body}${frames}`;
+  $('#devNetClose')?.addEventListener('click', () => { devState.detailId = null; renderDevNet(); });
+  el.scrollTop = 0;
+}
+let devDetails = new Map();
+function devNode(el, depth) {
+  const isSel = el === devState.selNode;
+  const onPath = !!(devState.selNode && !isSel && el.contains(devState.selNode));
+  const details = document.createElement('details');
+  devDetails.set(el, details);
+  details.className = 'dev-el' + (isSel ? ' sel' : '');
+  const summary = document.createElement('summary');
+  summary.addEventListener('click', () => selectDevNode(el, { fromTree: true }));
+  const tag = document.createElement('span');
+  tag.className = 'dev-tag';
+  const cls = el.classList.length ? `.${[...el.classList].slice(0, 2).join('.')}` : '';
+  tag.textContent = `<${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}${cls}>`;
+  summary.appendChild(tag);
+  const n = el.children.length;
+  if (n) {
+    const count = document.createElement('span');
+    count.className = 'dev-count';
+    count.textContent = n;
+    summary.appendChild(count);
+  } else if (el.textContent?.trim()) {
+    const snippet = document.createElement('span');
+    snippet.className = 'dev-snippet';
+    snippet.textContent = el.textContent.trim().slice(0, 80);
+    summary.appendChild(snippet);
+  }
+  details.appendChild(summary);
+  if (n) {
+    const kids = document.createElement('div');
+    kids.className = 'dev-kids';
+    const eager = depth < 2 || onPath || isSel;
+    if (eager) {
+      details.open = true;
+      const childDepth = depth < 2 ? depth + 1 : 0;
+      for (const c of el.children) kids.appendChild(devNode(c, childDepth));
+    } else {
+      // Lazy: grandchildren render the first time the node expands.
+      kids.textContent = '…';
+      details.addEventListener('toggle', () => {
+        if (details.open && kids.dataset.done !== '1') {
+          kids.dataset.done = '1';
+          kids.textContent = '';
+          for (const c of el.children) kids.appendChild(devNode(c, 0));
+        }
+      }, { once: true });
+    }
+    details.appendChild(kids);
+  }
+  return details;
+}
+function renderDevTree() {
+  const el = $('#devTree');
+  if (!el) return;
+  const doc = devPageDoc();
+  if (!doc?.documentElement) { el.innerHTML = '<p class="empty-note">No page loaded in this tab.</p>'; devState.selNode = null; renderDevSel(); return; }
+  el.innerHTML = '';
+  devDetails = new Map();
+  el.appendChild(devNode(doc.documentElement, 0));
+  const sel = devDetails.get(devState.selNode);
+  sel?.scrollIntoView({ block: 'nearest' });
+}
+function renderDevSel() {
+  const el = $('#devSel');
+  if (!el) return;
+  const node = devState.selNode;
+  if (!node || node.nodeType !== 1) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  const attrs = [...node.attributes].map((a) =>
+    `<div class="dev-kv"><span class="dev-k">${escapeHtml(a.name)}</span><span class="dev-v">${escapeHtml(String(a.value).slice(0, 200))}</span></div>`).join('');
+  const props = ['display', 'position', 'width', 'height', 'margin', 'padding', 'color', 'background-color', 'font-size', 'font-weight', 'border-radius'];
+  let styles = '';
+  try {
+    const cs = devPageWin().getComputedStyle(node);
+    styles = props.map((p) => `<div class="dev-kv"><span class="dev-k">${p}</span><span class="dev-v">${escapeHtml(cs.getPropertyValue(p) || '')}</span></div>`).join('');
+  } catch {}
+  const cls = node.classList.length ? `.${[...node.classList].slice(0, 3).join('.')}` : '';
+  el.innerHTML = `<h4 class="dev-h4">&lt;${escapeHtml(node.tagName.toLowerCase())}${node.id ? '#' + escapeHtml(node.id) : ''}${escapeHtml(cls)}&gt;</h4>
+    ${attrs ? `<h5 class="dev-h5">Attributes</h5>${attrs}` : '<p class="empty">No attributes.</p>'}
+    <h5 class="dev-h5">Computed styles</h5>${styles}`;
+}
+function selectDevNode(node, opts = {}) {
+  if (!node || node.nodeType !== 1) return false;
+  devState.selNode = node;
+  if (!opts.fromTree) switchDevTab('elements');
+  else {
+    $$('#devTree .dev-el.sel').forEach((d) => d.classList.remove('sel'));
+    const d = devDetails.get(node);
+    if (d) { d.classList.add('sel'); d.scrollIntoView({ block: 'nearest' }); }
+  }
+  renderDevSel();
+  return true;
+}
+function devElemSearchSubmit() {
+  const q = $('#devElemSearch').value.trim();
+  if (!q) return;
+  const doc = devPageDoc();
+  if (!doc) { pushDevLog('error', 'No page loaded in this tab.'); return; }
+  try {
+    const node = doc.querySelector(q);
+    if (!node) { pushDevLog('warn', `No element matches ${q}`); return; }
+    pushDevLog('input', `inspect(${q})`);
+    selectDevNode(node);
+  } catch (err) { pushDevLog('error', String((err && err.message) || err)); }
+}
+async function renderDevStorage() {
+  const el = $('#devStore');
+  if (!el) return;
+  const tab = activeTab();
+  let host = '';
+  try { host = tab?.url ? new URL(tab.url).hostname : ''; } catch {}
+  const cookies = [];
+  if (host) {
+    try {
+      const res = await fetch(`/api/site-data?host=${encodeURIComponent(host)}`);
+      const data = await res.json();
+      if (res.ok) cookies.push(...(data.cookies || []));
+    } catch {}
+  }
+  const collect = (kind) => {
+    const out = [];
+    try {
+      const s = devPageWin()?.[kind];
+      for (let i = 0; s && i < s.length; i++) {
+        const k = s.key(i);
+        out.push([k, String(s.getItem(k)).slice(0, 120)]);
+      }
+    } catch {}
+    return out;
+  };
+  const local = collect('localStorage');
+  const session = collect('sessionStorage');
+  const section = (label, kind, rows) => `<h4 class="dev-h4">${label}${rows.length ? ` <span class="dev-count-badge">${rows.length}</span>` : ''}</h4>${
+    rows.length
+      ? rows.map(([k, v]) => `<div class="store-row"><div class="store-line"><span class="store-name">${escapeHtml(k)}</span><button type="button" class="store-del" data-store-del="${kind}:${escapeHtml(k)}" aria-label="Delete ${escapeHtml(k)}">×</button></div><span class="store-value">${escapeHtml(v)}</span></div>`).join('')
+      : '<p class="empty">No entries.</p>'}`;
+  el.innerHTML = `
+    <h4 class="dev-h4">Cookies${host ? ` — ${escapeHtml(host)}` : ''} <button type="button" class="btn small" id="devClearCookies">Clear site cookies</button></h4>
+    ${cookies.length
+      ? cookies.map((c) => `<div class="store-row"><span class="store-name">${escapeHtml(c.name)}</span><span class="store-value">${escapeHtml(c.domain)} · ${escapeHtml(c.path)}${c.secure ? ' · Secure' : ''}</span></div>`).join('')
+      : '<p class="empty">No cookies stored for this site.</p>'}
+    ${section('Local storage', 'local', local)}
+    ${section('Session storage', 'session', session)}`;
+  $('#devClearCookies')?.addEventListener('click', async () => {
+    if (!host) { toast('No site loaded'); return; }
+    try {
+      const res = await fetch('/api/site-data/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host }) });
+      if (!res.ok) throw new Error();
+      toast(`Cleared cookies for ${host}`);
+      renderDevStorage();
+    } catch { toast('Could not clear cookies'); }
+  });
+}
+function fmtBytes(n) {
+  if (n == null) return '—';
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1048576).toFixed(1)} MB`;
+}
+function renderDevPerf() {
+  const el = $('#devPerf');
+  if (!el) return;
+  const w = devPageWin();
+  if (!w?.performance?.getEntriesByType) { el.innerHTML = '<p class="empty-note">Performance data is not available for this page.</p>'; return; }
+  let nav = null;
+  try { nav = w.performance.getEntriesByType('navigation')[0] || null; } catch {}
+  let res = [];
+  try { res = w.performance.getEntriesByType('resource') || []; } catch {}
+  const mem = w.performance.memory;
+  const kb = (ms) => (ms != null ? `${Math.round(ms)}ms` : '—');
+  const navRows = nav
+    ? [['TTFB', nav.responseStart], ['DOM content loaded', nav.domContentLoadedEventEnd], ['DOM interactive', nav.domInteractive], ['Load event', nav.loadEventEnd]]
+        .map(([k, v]) => `<div class="dev-kv"><span class="dev-k">${k}</span><span class="dev-v">${kb(v)}</span></div>`).join('')
+    : '';
+  const resRows = res.slice().sort((a, b) => (b.duration || 0) - (a.duration || 0)).slice(0, 50).map((r) =>
+    `<div class="net-row"><span class="net-method">${escapeHtml(r.initiatorType || '')}</span><span class="net-url" title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</span><span class="net-ms">${kb(r.duration)}</span><span class="net-ms">${fmtBytes(r.transferSize)}</span></div>`).join('');
+  el.innerHTML = `
+    <h4 class="dev-h4">Page load</h4>
+    ${navRows || '<p class="empty">No navigation timing for this page.</p>'}
+    ${mem ? `<h4 class="dev-h4">Memory</h4><div class="dev-kv"><span class="dev-k">JS heap used</span><span class="dev-v">${fmtBytes(mem.usedJSHeapSize)}</span></div><div class="dev-kv"><span class="dev-k">JS heap limit</span><span class="dev-v">${fmtBytes(mem.jsHeapSizeLimit)}</span></div>` : ''}
+    <h4 class="dev-h4">Slowest resources <span class="dev-count-badge">${res.length} total</span></h4>
+    ${resRows || '<p class="empty">No resource timing entries.</p>'}`;
+}
+function switchDevTab(name) {
+  devState.tab = name;
+  devState.unread[name] = 0;
+  updateDevBadges();
+  $$('#devPanel [data-devtab]').forEach((b) => {
+    const on = b.dataset.devtab === name;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  $('#devConsole').hidden = name !== 'console';
+  $('#devNetwork').hidden = name !== 'network';
+  $('#devElements').hidden = name !== 'elements';
+  $('#devStorage').hidden = name !== 'storage';
+  $('#devPerformance').hidden = name !== 'performance';
+  if (name === 'console') renderDevConsole();
+  else if (name === 'network') renderDevNet();
+  else if (name === 'elements') renderDevTree();
+  else if (name === 'storage') renderDevStorage();
+  else if (name === 'performance') renderDevPerf();
+}
+function refreshDevtools() { switchDevTab(devState.tab); }
+function openDevtools() {
+  closePop(); closeHistory(); closeExtensions(); closeTasks();
+  devState.open = true;
+  $('#devPanel').hidden = false;
+  devSetFlag();
+  clearInterval(devState.flagTimer);
+  // Navigations replace the document; keep re-arming the capture flag.
+  devState.flagTimer = setInterval(devSetFlag, 1000);
+  refreshDevtools();
+  syncScrim();
+}
+function closeDevtools() {
+  $('#devPanel').hidden = true;
+  devState.open = false;
+  clearInterval(devState.flagTimer);
+  devSetFlag();
+  syncScrim();
+}
+function submitDevEval(e) {
+  e.preventDefault();
+  const input = $('#devEvalInput');
+  const code = input.value.trim();
+  if (!code) return;
+  input.value = '';
+  pushDevLog('input', `› ${code}`);
+  const w = devPageWin();
+  if (!w) { pushDevLog('error', 'No page is loaded in this tab.'); return; }
+  try {
+    // Command-line API, like Chrome DevTools: $, $$, keys, values,
+    // copy(text), inspect(el) — plus the page's own globals.
+    const fn = new w.Function('$', '$$', 'keys', 'values', 'copy', 'inspect', 'code', 'return eval(code);');
+    const result = fn(
+      (sel) => w.document.querySelector(sel),
+      (sel) => w.document.querySelectorAll(sel),
+      (o) => Object.keys(o || {}),
+      (o) => Object.values(o || {}),
+      (text) => { try { navigator.clipboard?.writeText(String(text)); pushDevLog('log', 'Copied to clipboard.'); } catch { pushDevLog('warn', 'Clipboard unavailable.'); } },
+      (el) => { if (!selectDevNode(el)) pushDevLog('warn', 'inspect() needs an element.'); },
+      code
+    );
+    pushDevLog('output', devVal(result));
+  } catch (err) { pushDevLog('error', String((err && err.message) || err)); }
+}
+// Stream console/network events from proxied pages into the panel.
+window.addEventListener('message', (e) => {
+  const d = e && e.data;
+  if (!d || d.source !== 'proxio-x-devtools') return;
+  if (d.kind === 'console') pushDevLog(d.level === 'debug' ? 'log' : d.level, String(d.text || ''), d.args);
+  else if (d.kind === 'network') pushDevNet(d);
+  else if (d.kind === 'netbody') {
+    const r = devState.net.find((x) => x.id === d.id);
+    if (r) {
+      r.body = d.body; r.truncated = d.truncated;
+      if (devState.open && devState.tab === 'network' && devState.detailId === d.id) renderDevNetDetail();
+    }
+  } else if (d.kind === 'netframe') {
+    const r = devState.net.find((x) => x.id === d.id);
+    if (r) {
+      (r.frames ||= []).push({ dir: d.dir, text: d.text, t: d.t });
+      if (devState.open && devState.tab === 'network' && devState.detailId === d.id) renderDevNetDetail();
+    }
+  }
+});
 
 /* ── Command palette (Ctrl+K) ── */
 let paletteIndex = 0;

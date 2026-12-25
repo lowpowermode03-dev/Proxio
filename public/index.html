@@ -2,12 +2,12 @@
 <html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="Proxio-X — a proxy-backed browser. Pages load through the Proxio-X server.">
   <title>Proxio-X</title>
   <link rel="icon" type="image/png" href="/logo.png">
   <link rel="apple-touch-icon" href="/logo.png">
-  <link rel="stylesheet" href="/styles.css?v=19">
+  <link rel="stylesheet" href="/styles.css?v=21">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -46,6 +46,7 @@
       <symbol id="i-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M19 12l-7 7-7-7"/></symbol>
       <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z" fill="currentColor" stroke="none"/></symbol>
       <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/></symbol>
+      <symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 5 4-5 4"/><path d="M12 17h7"/><rect x="2.5" y="4" width="19" height="16" rx="3"/></symbol>
     </defs>
   </svg>
 
@@ -99,6 +100,7 @@
         <hr>
         <button data-menu="extensions" role="menuitem"><svg class="ic"><use href="#i-puzzle"/></svg><span>Extensions</span></button>
         <button data-menu="palette" role="menuitem"><svg class="ic"><use href="#i-cmd"/></svg><span>Command palette</span><kbd>Ctrl+K</kbd></button>
+        <button data-menu="devtools" role="menuitem"><svg class="ic"><use href="#i-terminal"/></svg><span>Developer tools</span><kbd>Ctrl+Shift+I</kbd></button>
         <button data-menu="history" role="menuitem"><svg class="ic"><use href="#i-clock"/></svg><span>History</span></button>
         <button data-menu="settings" role="menuitem"><svg class="ic"><use href="#i-gear"/></svg><span>Settings</span></button>
         <hr>
@@ -309,6 +311,56 @@
     </div>
   </div>
 
+  <!-- Developer tools drawer -->
+  <div id="devPanel" class="drawer devtools" role="dialog" aria-label="Developer tools" hidden>
+    <div class="drawer-head">
+      <div class="dev-tabs" role="tablist" aria-label="Developer tools panels">
+        <button class="dev-tab on" data-devtab="console" role="tab" aria-selected="true">Console<span class="dev-badge" hidden></span></button>
+        <button class="dev-tab" data-devtab="network" role="tab" aria-selected="false">Network<span class="dev-badge" hidden></span></button>
+        <button class="dev-tab" data-devtab="elements" role="tab" aria-selected="false">Elements</button>
+        <button class="dev-tab" data-devtab="storage" role="tab" aria-selected="false">Storage</button>
+        <button class="dev-tab" data-devtab="performance" role="tab" aria-selected="false">Performance</button>
+      </div>
+      <div class="drawer-head-actions">
+        <button class="icon-btn" id="devRefresh" title="Refresh panel" aria-label="Refresh panel"><svg class="ic"><use href="#i-reload"/></svg></button>
+        <button class="icon-btn" id="devClear" title="Clear panel" aria-label="Clear panel"><svg class="ic"><use href="#i-trash"/></svg></button>
+        <button class="icon-btn" data-close-devtools aria-label="Close developer tools"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+    </div>
+    <div class="drawer-body dev-body">
+      <div id="devConsole" class="dev-view">
+        <div class="dev-filters">
+          <div class="seg tiny" id="devLevelSeg" role="radiogroup" aria-label="Log level">
+            <button data-level="all" role="radio" aria-checked="true">All</button>
+            <button data-level="error" role="radio" aria-checked="false">Errors</button>
+            <button data-level="warn" role="radio" aria-checked="false">Warnings</button>
+            <button data-level="log" role="radio" aria-checked="false">Logs</button>
+          </div>
+          <input id="devConsoleFilter" type="text" placeholder="Filter" aria-label="Filter console output" autocomplete="off" spellcheck="false">
+        </div>
+        <div id="devLog" class="dev-log" aria-live="polite"></div>
+        <form id="devEvalForm" class="dev-eval">
+          <span class="dev-prompt">›</span>
+          <input id="devEvalInput" type="text" placeholder="Evaluate JS — $, $$, inspect(el), copy(text) available" autocomplete="off" spellcheck="false" aria-label="Evaluate JavaScript">
+        </form>
+      </div>
+      <div id="devNetwork" class="dev-view" hidden>
+        <div class="dev-filters"><input id="devNetFilter" type="text" placeholder="Filter by URL, method or status" aria-label="Filter requests" autocomplete="off" spellcheck="false"></div>
+        <div id="devNet" class="dev-net"></div>
+        <div id="devNetDetail" class="dev-net-detail" hidden></div>
+      </div>
+      <div id="devElements" class="dev-view" hidden>
+        <div class="dev-filters">
+          <input id="devElemSearch" type="text" placeholder="querySelector — e.g. #main .button" aria-label="Search elements" autocomplete="off" spellcheck="false">
+        </div>
+        <div id="devTree" class="dev-tree"></div>
+        <div id="devSel" class="dev-sel" hidden></div>
+      </div>
+      <div id="devStorage" class="dev-view" hidden><div id="devStore" class="dev-store"></div></div>
+      <div id="devPerformance" class="dev-view" hidden><div id="devPerf" class="dev-perf"></div></div>
+    </div>
+  </div>
+
   <!-- Command palette (Ctrl+K) -->
   <div id="palette" class="palette" role="dialog" aria-label="Command palette" hidden>
     <input id="paletteInput" type="text" placeholder="Type a command or search tabs, bookmarks, history…" autocomplete="off" spellcheck="false">
@@ -368,6 +420,6 @@
   </dialog>
 
   <div id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=19"></script>
+  <script src="/app.js?v=21"></script>
 </body>
 </html>

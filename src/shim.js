@@ -34,6 +34,70 @@ const SHIM = `
     function dbg(e) {
       try { if (window.__proxioXDebug) console.warn('[Proxio-X shim]', e); } catch (x) {}
     }
+    /* DevTools bridge: the shell's DevTools panel sets window.__proxioXDev
+       while it is open; the shim then streams console/error/network events
+       to the parent frame. Closed panel = a boolean check, no overhead. */
+    function devEmit(kind, data) {
+      try {
+        if (!window.__proxioXDev || !window.parent || window.parent === window) return;
+        data.kind = kind;
+        data.source = 'proxio-x-devtools';
+        data.page = PAGE;
+        data.t = Date.now();
+        window.parent.postMessage(data, '*');
+      } catch (x) {}
+    }
+    function devVal(v, depth) {
+      try {
+        depth = depth || 0;
+        if (v === undefined) return 'undefined';
+        if (v === null) return 'null';
+        var t = typeof v;
+        if (t === 'string') return v;
+        if (t === 'number' || t === 'boolean') return String(v);
+        if (t === 'function') return 'ƒ ' + (v.name || 'anonymous') + '()';
+        if (v instanceof Error) return v.name + ': ' + v.message;
+        if (typeof Element !== 'undefined' && v instanceof Element) return '<' + String(v.tagName).toLowerCase() + (v.id ? '#' + v.id : '') + '>';
+        if (depth > 2) return Array.isArray(v) ? '[…]' : '{…}';
+        if (Array.isArray(v)) return '[' + v.slice(0, 20).map(function (x) { return devVal(x, depth + 1); }).join(', ') + ']';
+        var parts = [];
+        for (var k in v) {
+          if (Object.prototype.hasOwnProperty.call(v, k) && parts.length < 20) parts.push(k + ': ' + devVal(v[k], depth + 1));
+        }
+        return '{' + parts.join(', ') + '}';
+      } catch (x) { return '[unserializable]'; }
+    }
+    /* Console values with expandable structure: text for the row plus a
+       shallow entries list the panel can render as a collapsible tree. */
+    function devEmitVal(v) {
+      var out = { text: devVal(v, 0) };
+      try {
+        if (v && (typeof v === 'object' || typeof v === 'function') && !(v instanceof Error) && !(typeof Element !== 'undefined' && v instanceof Element)) {
+          var keys = Array.isArray(v) ? v.map(function (_, i) { return String(i); }) : Object.keys(v);
+          out.truncated = keys.length > 20;
+          out.entries = keys.slice(0, 20).map(function (k) { return [k, devVal(v[k], 1)]; });
+        }
+      } catch (x) {}
+      return out;
+    }
+    /* Flat header list for the network panel. Secrets are redacted here,
+       before anything leaves the page. */
+    function devHeaders(h) {
+      try {
+        if (!h) return [];
+        var out = [];
+        if (typeof h.forEach === 'function') h.forEach(function (v, k) { out.push([k, v]); });
+        else if (Array.isArray(h)) out = h.slice();
+        else for (var k in h) { if (Object.prototype.hasOwnProperty.call(h, k)) out.push([k, h[k]]); }
+        return out.slice(0, 20).map(function (p) {
+          var name = String(p[0]);
+          var val = /cookie|authorization|token|secret|password/i.test(name) ? '(hidden)' : String(p[1]).slice(0, 300);
+          return [name, val];
+        });
+      } catch (x) { return []; }
+    }
+    var DEV_TEXTY = new RegExp('text/|application/(json|javascript|xml|xhtml|html|urlencoded)|[+]json|[+]xml', 'i');
+    function devWantBody(type) { return DEV_TEXTY.test(String(type || '')); }
     var PAGE = window.__PROXIO_X_PAGE_URL__ || location.href;
     function b64url(str) {
       var b = btoa(unescape(encodeURIComponent(str)));
@@ -246,12 +310,33 @@ const SHIM = `
     if (window.fetch) {
       var origFetch = window.fetch.bind(window);
       window.fetch = function (input, init) {
+        var raw = typeof input === 'string' ? input : (input && input.url) || '';
+        var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+        var t0 = Date.now();
+        var id = t0.toString(36) + Math.random().toString(36).slice(2, 6);
+        var reqHeaders = devHeaders(init && init.headers);
+        try { if (!reqHeaders.length && input && input.headers) reqHeaders = devHeaders(input.headers); } catch (e) { dbg(e); }
         try {
           if (typeof input === 'string') input = prox(input);
           else if (input instanceof URL) input = prox(String(input));
           else if (input && input.url) input = new Request(prox(input.url), input);
         } catch (e) { dbg(e); }
-        return origFetch(input, init);
+        var p = origFetch(input, init);
+        try {
+          p.then(function (res) {
+            var type = '';
+            try { type = (res && res.headers && res.headers.get && res.headers.get('content-type')) || ''; } catch (e) {}
+            devEmit('network', { id: id, method: method, url: String(raw), status: res ? res.status : 0, ms: Date.now() - t0, type: type, reqHeaders: reqHeaders, resHeaders: res ? devHeaders(res.headers) : [] });
+            if (window.__proxioXDev && res && res.clone && devWantBody(type)) {
+              res.clone().text().then(function (body) {
+                devEmit('netbody', { id: id, body: String(body).slice(0, 50000), truncated: body.length > 50000 });
+              }).catch(function () {});
+            }
+          }).catch(function (err) {
+            devEmit('network', { id: id, method: method, url: String(raw), status: 0, ms: Date.now() - t0, error: String((err && err.message) || err), reqHeaders: reqHeaders });
+          });
+        } catch (e) { dbg(e); }
+        return p;
       };
     }
 
@@ -259,7 +344,34 @@ const SHIM = `
     if (window.XMLHttpRequest && XMLHttpRequest.prototype.open) {
       var origOpen = XMLHttpRequest.prototype.open;
       XMLHttpRequest.prototype.open = function () {
-        try { if (arguments[1]) arguments[1] = prox(String(arguments[1])); } catch (e) { dbg(e); }
+        try {
+          if (arguments[1]) {
+            var raw = String(arguments[1]);
+            var xhrMethod = String(arguments[0] || 'GET').toUpperCase();
+            arguments[1] = prox(raw);
+            if (window.__proxioXDev) {
+              var t0 = Date.now(), id = t0.toString(36) + Math.random().toString(36).slice(2, 6), xhr = this;
+              this.addEventListener('loadend', function () {
+                var type = '';
+                var resHeaders = [];
+                try {
+                  type = (xhr.getResponseHeader && xhr.getResponseHeader('content-type')) || '';
+                  var all = (xhr.getAllResponseHeaders && xhr.getAllResponseHeaders() || '').trim();
+                  if (all) resHeaders = devHeaders(all.split(/\\r?\\n/).map(function (l) { var i = l.indexOf(':'); return i > 0 ? [l.slice(0, i), l.slice(i + 1).trim()] : null; }).filter(Boolean));
+                } catch (e) {}
+                var body = null, truncated = false;
+                try {
+                  if (devWantBody(type) && (xhr.responseType === '' || xhr.responseType === 'text') && typeof xhr.responseText === 'string') {
+                    body = xhr.responseText.slice(0, 50000);
+                    truncated = xhr.responseText.length > 50000;
+                  }
+                } catch (e) {}
+                devEmit('network', { id: id, method: xhrMethod, url: raw, status: xhr.status, ms: Date.now() - t0, type: type, reqHeaders: [], resHeaders: resHeaders });
+                if (body !== null) devEmit('netbody', { id: id, body: body, truncated: truncated });
+              });
+            }
+          }
+        } catch (e) { dbg(e); }
         return origOpen.apply(this, arguments);
       };
     }
@@ -270,8 +382,27 @@ const SHIM = `
     if (window.WebSocket) {
       var OrigWS = window.WebSocket;
       window.WebSocket = function (url, protocols) {
+        var raw = String(url);
+        var t0 = Date.now();
+        var id = t0.toString(36) + Math.random().toString(36).slice(2, 6);
         try { url = proxWs(url); } catch (e) { dbg(e); }
-        return protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+        var ws = protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+        try {
+          ws.addEventListener('open', function () { devEmit('network', { id: id, method: 'WS', url: raw, status: 101, ms: Date.now() - t0, type: 'websocket', reqHeaders: [] }); });
+          ws.addEventListener('close', function () { devEmit('network', { id: id, method: 'WS', url: raw, status: 'closed', ms: Date.now() - t0, type: 'websocket' }); });
+          ws.addEventListener('error', function () { devEmit('network', { id: id, method: 'WS', url: raw, status: 0, ms: Date.now() - t0, error: 'connection error', type: 'websocket' }); });
+          if (window.__proxioXDev) {
+            var origSend = ws.send;
+            ws.send = function (data) {
+              if (typeof data === 'string') devEmit('netframe', { id: id, dir: 'out', text: data.slice(0, 2000) });
+              return origSend.apply(ws, arguments);
+            };
+            ws.addEventListener('message', function (e) {
+              if (typeof e.data === 'string') devEmit('netframe', { id: id, dir: 'in', text: e.data.slice(0, 2000) });
+            });
+          }
+        } catch (e) { dbg(e); }
+        return ws;
       };
       try {
         window.WebSocket.prototype = OrigWS.prototype;
@@ -402,10 +533,44 @@ const SHIM = `
       };
     }
 
+    // DevTools hooks: console mirroring and error capture (emit only
+    // while the shell's DevTools panel is open). Installed early so a
+    // later shim failure can never take the panel down with it.
+    try {
+      if (window.console) {
+        ['log', 'info', 'warn', 'error', 'debug'].forEach(function (m) {
+          if (typeof window.console[m] !== 'function') return;
+          var orig = window.console[m].bind(window.console);
+          window.console[m] = function () {
+            var parts = [], args = [], hasStructure = false;
+            for (var i = 0; i < arguments.length; i++) {
+              var val = devEmitVal(arguments[i]);
+              parts.push(val.text);
+              if (val.entries) hasStructure = true;
+              args.push(val);
+            }
+            var payload = { level: m, text: parts.join(' ') };
+            if (hasStructure) payload.args = args;
+            devEmit('console', payload);
+            return orig.apply(null, arguments);
+          };
+        });
+      }
+    } catch (e) { dbg(e); }
+    try {
+      window.addEventListener('error', function (e) {
+        devEmit('console', { level: 'error', text: (e && e.message ? e.message : 'Error') + (e && e.filename ? ' (' + String(e.filename).split('/').pop() + (e.lineno ? ':' + e.lineno : '') + ')' : '') });
+      });
+      window.addEventListener('unhandledrejection', function (e) {
+        devEmit('console', { level: 'error', text: 'Unhandled promise rejection: ' + devVal(e && e.reason, 0) });
+      });
+    } catch (e) { dbg(e); }
+
     // Clicks / submits: bubble phase on purpose. The page's own handlers
     // run first; if one already preventDefault()ed (SPA routers, React
     // onSubmit, JS-validated forms), leave it alone. Only intercept
     // unhandled navigations so app behaviour is not hijacked.
+    try {
     document.addEventListener('click', function (e) {
       try {
         if (e.defaultPrevented) return;
@@ -422,6 +587,8 @@ const SHIM = `
         else location.href = url;
       } catch (err) { dbg(err); }
     });
+    } catch (e) { dbg(e); }
+    try {
     document.addEventListener('submit', function (e) {
       try {
         if (e.defaultPrevented) return;
@@ -455,6 +622,7 @@ const SHIM = `
         }
       } catch (err) { dbg(err); }
     });
+    } catch (e) { dbg(e); }
 
     // sendBeacon (analytics / unload pings) and EventSource (SSE).
     if (navigator.sendBeacon) {
