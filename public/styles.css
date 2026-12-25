@@ -7,19 +7,7 @@
   --r-sm:8px; --r-md:12px; --r-lg:20px; --r-pill:999px;
   --ease:cubic-bezier(.2,0,0,1);
 }
-[data-theme="dark"]{
-  --bg:#202124; --ink:#e8eaed; --muted:#9aa0a6;
-  --line:rgba(232,234,237,.12); --line-strong:rgba(232,234,237,.2);
-  --hover:rgba(232,234,237,.07); --hover2:rgba(232,234,237,.12);
-  --surface:#292a2d; --surface-strong:#303134; --pop-bg:#35363a;
-  --omnibox:#3c4043; --field:rgba(232,234,237,.09);
-  --accent:#34d399; --accent-ink:#052e1c; --knob:#ffffff;
-  --warn:#fdd663; --danger:#f28b82;
-  --shadow:0 1px 3px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35);
-  --shadow-sm:0 1px 2px rgba(0,0,0,.35),0 2px 8px rgba(0,0,0,.25);
-  color-scheme:dark;
-}
-[data-theme="light"]{
+:root{
   --bg:#dfe1e5; --ink:#202124; --muted:#5f6368;
   --line:rgba(32,33,36,.1); --line-strong:rgba(32,33,36,.2);
   --hover:rgba(32,33,36,.06); --hover2:rgba(32,33,36,.1);
@@ -32,8 +20,7 @@
   color-scheme:light;
 }
 /* Accent themes — change the one accent, keep the chrome neutral. */
-[data-accent="amber"]{--accent:#f5b301;--accent-ink:#3a2a00;--knob:#ffffff}
-[data-theme="light"][data-accent="amber"]{--accent:#d97706;--accent-ink:#ffffff}
+[data-accent="amber"]{--accent:#d97706;--accent-ink:#ffffff;--knob:#ffffff}
 [data-accent="neutral"]{--accent:var(--ink);--accent-ink:var(--bg);--knob:var(--bg)}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -47,8 +34,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .ic{width:15px;height:15px;flex:0 0 auto;display:block}
 ::selection{background:var(--accent);color:var(--accent-ink)}
 .bg{position:fixed;inset:0;z-index:-1;background:var(--bg) center/cover no-repeat;transition:background .4s}
-.bg::after{content:"";position:absolute;inset:0;background:rgba(0,0,0,.38)}
-[data-theme="light"] .bg::after{background:rgba(255,255,255,.42)}
+.bg::after{content:"";position:absolute;inset:0;background:rgba(255,255,255,.5)}
 ::-webkit-scrollbar{width:6px;height:6px}
 ::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:6px}
 ::-webkit-scrollbar-track{background:transparent}
@@ -142,7 +128,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 }
 .box:hover{background:var(--hover2)}
 .box:focus-within{background:var(--surface-strong);box-shadow:var(--shadow-sm)}
-[data-theme="dark"] .box:focus-within{background:#3c4043}
 #addrIcon{color:var(--muted);display:grid;place-items:center}
 #addrIcon .ic{width:15px;height:15px}
 #addressBar{flex:1;min-width:0;border:0;outline:0;background:transparent;font-size:14px}
@@ -234,10 +219,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   max-width:560px;height:48px;padding:0 8px 0 6px;background:var(--surface-strong);
   box-shadow:var(--shadow-sm);
 }
-[data-theme="dark"] .box.big{background:#303134}
 .box.big:hover{background:var(--surface-strong)}
 .box.big:focus-within{background:var(--surface-strong);box-shadow:var(--shadow)}
-[data-theme="dark"] .box.big:focus-within{background:#3c4043}
 .box.big input{font-size:15px}
 .box.big .search-ic{color:var(--muted);display:grid;place-items:center}
 .box.big .search-ic .ic{width:17px;height:17px}
@@ -272,7 +255,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   background:var(--surface-strong);box-shadow:var(--shadow-sm);font-weight:600;font-size:18px;overflow:hidden;
   transition:box-shadow .15s;
 }
-[data-theme="dark"] .tile .ico{background:#3c4043}
 .tile:hover .ico{box-shadow:0 2px 6px rgba(0,0,0,.25)}
 .tile .ico .letter{display:grid;place-items:center}
 .tile .ico.has-img .letter{display:none}
@@ -316,7 +298,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .seg{display:flex;background:var(--field);border-radius:var(--r-pill);padding:3px;gap:3px}
 .seg button{flex:1;padding:7px;border-radius:var(--r-pill);color:var(--muted);font-size:13px;font-weight:500;transition:background .15s,color .15s}
 .seg button[aria-checked="true"]{background:var(--surface-strong);color:var(--ink);font-weight:600;box-shadow:var(--shadow-sm)}
-[data-theme="dark"] .seg button[aria-checked="true"]{background:#3c4043}
 .swatches{display:flex;gap:10px;flex-wrap:wrap}
 .sw{width:28px;height:28px;border-radius:50%;border:2px solid transparent;position:relative;transition:transform .12s var(--ease)}
 .sw:hover{transform:scale(1.08)}

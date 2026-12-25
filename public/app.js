@@ -106,7 +106,7 @@ const BACKGROUNDS = [
 ];
 
 const DEFAULT_SETTINGS = {
-  theme: 'dark', accent: 'emerald', engine: 'duckduckgo', animations: true,
+  accent: 'emerald', engine: 'duckduckgo', animations: true,
   history: true, rememberTabs: true, background: 'black',
   backgroundColor: '', backgroundImage: '', gameMode: false,
   forceEnglish: true,
@@ -129,7 +129,7 @@ const FEATURES = [
   ['Download as .zip', 'Ctrl+S saves the page and its assets'],
   ['Search engines', 'Google, DuckDuckGo, Bing, Brave, Yahoo, Yandex, Ecosia'],
   ['Forced English', 'Accept-Language pinning fixes French Google'],
-  ['Themes & backgrounds', 'Light, dark, system themes and custom backgrounds'],
+  ['Backgrounds & accents', 'Custom backgrounds and accent colours'],
   ['Site data manager', 'View and clear per-site cookies from the lock icon'],
   ['WebSocket proxying', '/proxy-ws tunnels for chat and game servers'],
   ['Worker proxying', 'Web Workers load through the proxy (blob bootstrap)'],
@@ -183,19 +183,13 @@ function syncLanguageCookie() {
 }
 
 /* ── Settings / background ── */
-function effectiveTheme() {
-  if (settings.theme === 'system') return matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-  return settings.theme === 'light' ? 'light' : 'dark';
-}
 function applySettings() {
-  document.documentElement.dataset.theme = effectiveTheme();
   document.documentElement.dataset.accent = settings.accent || 'emerald';
   document.body.classList.toggle('no-animations', !settings.animations);
   gameMode = settings.gameMode === true;
   document.body.classList.toggle('game-mode', gameMode);
   $('#btnGame')?.classList.toggle('on', gameMode);
   $('#btnGame')?.setAttribute('aria-pressed', String(gameMode));
-  $$('#themeSeg button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.themeVal === settings.theme)));
   $$('#accentSeg button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.accentVal === (settings.accent || 'emerald'))));
   $('#setEngine').value = settings.engine;
   $('#setAnimations').checked = settings.animations;
@@ -220,10 +214,6 @@ function renderBgSwatches() {
   $('#bgSwatches').innerHTML = BACKGROUNDS.map(([id, name, css]) =>
     `<button class="sw ${settings.background === id && !settings.backgroundImage && !settings.backgroundColor ? 'selected' : ''}" title="${name}" data-bg="${id}" style="background:${css || '#0a0a0a'}" aria-label="${name}"></button>`).join('');
 }
-matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', () => {
-  if (settings.theme === 'system') applySettings();
-});
-
 /* ── Toast ── */
 let toastTimer;
 function toast(msg) {
@@ -1406,9 +1396,6 @@ function wireEvents() {
     $('#btnClearAddress').classList.toggle('hidden', !e.target.value));
   $('#addressBar').addEventListener('focus', (e) => e.target.select());
 
-  $$('#themeSeg button').forEach((b) => b.addEventListener('click', () => {
-    settings.theme = b.dataset.themeVal; saveSettings(); applySettings();
-  }));
   $('#setEngine').addEventListener('change', (e) => {
     settings.engine = e.target.value; saveSettings(); applySettings();
     toast(`Search engine: ${ENGINES[settings.engine].label}`);
