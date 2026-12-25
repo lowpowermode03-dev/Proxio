@@ -106,7 +106,7 @@ const BACKGROUNDS = [
 ];
 
 const DEFAULT_SETTINGS = {
-  theme: 'dark', accent: 'emerald', engine: 'duckduckgo', animations: true,
+  accent: 'emerald', engine: 'duckduckgo', animations: true,
   history: true, rememberTabs: true, background: 'black',
   backgroundColor: '', backgroundImage: '', gameMode: false,
   forceEnglish: true,
@@ -115,8 +115,8 @@ const DEFAULT_SETTINGS = {
   httpsOnly: true, virusProtection: true, blockPopups: true,
 };
 
-// The 24 built-in features. Shown in Settings → Features; keep this
-// list honest — every entry is implemented in this app.
+// Feature inventory (documentation only — the UI deliberately does not
+// enumerate these; keep the list honest: every entry is implemented).
 const FEATURES = [
   ['Tabbed browsing', 'Multiple tabs, pinned tabs, Ctrl+1–9, wheel switching'],
   ['Bookmarks', 'Bookmark bar, Ctrl+D, import & export'],
@@ -129,7 +129,7 @@ const FEATURES = [
   ['Download as .zip', 'Ctrl+S saves the page and its assets'],
   ['Search engines', 'Google, DuckDuckGo, Bing, Brave, Yahoo, Yandex, Ecosia'],
   ['Forced English', 'Accept-Language pinning fixes French Google'],
-  ['Themes & backgrounds', 'Light, dark, system themes and custom backgrounds'],
+  ['Backgrounds & accents', 'Custom backgrounds and accent colours'],
   ['Site data manager', 'View and clear per-site cookies from the lock icon'],
   ['WebSocket proxying', '/proxy-ws tunnels for chat and game servers'],
   ['Worker proxying', 'Web Workers load through the proxy (blob bootstrap)'],
@@ -183,19 +183,13 @@ function syncLanguageCookie() {
 }
 
 /* ── Settings / background ── */
-function effectiveTheme() {
-  if (settings.theme === 'system') return matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-  return settings.theme === 'light' ? 'light' : 'dark';
-}
 function applySettings() {
-  document.documentElement.dataset.theme = effectiveTheme();
   document.documentElement.dataset.accent = settings.accent || 'emerald';
   document.body.classList.toggle('no-animations', !settings.animations);
   gameMode = settings.gameMode === true;
   document.body.classList.toggle('game-mode', gameMode);
   $('#btnGame')?.classList.toggle('on', gameMode);
   $('#btnGame')?.setAttribute('aria-pressed', String(gameMode));
-  $$('#themeSeg button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.themeVal === settings.theme)));
   $$('#accentSeg button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.accentVal === (settings.accent || 'emerald'))));
   $('#setEngine').value = settings.engine;
   $('#setAnimations').checked = settings.animations;
@@ -220,10 +214,6 @@ function renderBgSwatches() {
   $('#bgSwatches').innerHTML = BACKGROUNDS.map(([id, name, css]) =>
     `<button class="sw ${settings.background === id && !settings.backgroundImage && !settings.backgroundColor ? 'selected' : ''}" title="${name}" data-bg="${id}" style="background:${css || '#0a0a0a'}" aria-label="${name}"></button>`).join('');
 }
-matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', () => {
-  if (settings.theme === 'system') applySettings();
-});
-
 /* ── Toast ── */
 let toastTimer;
 function toast(msg) {
@@ -893,8 +883,7 @@ function homeHtml(tab) {
   }
   return `
   <div class="home">
-    <div class="home-brand"><img class="brand-logo" src="/logo.png" alt="" width="32" height="32">Proxio-X</div>
-    <div class="home-greet"><b>${greet}</b> · ${today}</div>
+    <div class="home-brand"><img class="brand-logo" src="/logo.png" alt="Proxio-X" width="56" height="56"></div>
     <form class="home-search" data-home-search>
       <label class="box big">
         <span class="engine">
@@ -911,8 +900,8 @@ function homeHtml(tab) {
       </label>
     </form>
     <div class="tiles" data-tiles>
-      ${visibleShortcuts().slice(0, tab?.showAllTiles ? undefined : 8).map(([name, url], i) => `
-        <div class="tile" data-url="${escapeHtml(url)}" tabindex="0" role="link" draggable="true" title="${escapeHtml(name)}" style="animation-delay:${i * 35}ms">
+      ${visibleShortcuts().slice(0, tab?.showAllTiles ? undefined : 8).map(([name, url]) => `
+        <div class="tile" data-url="${escapeHtml(url)}" tabindex="0" role="link" draggable="true" title="${escapeHtml(name)}">
           <div class="ico"><span class="letter">${escapeHtml(name[0]?.toUpperCase() || '·')}</span><img src="${faviconFor(url)}" alt="" loading="lazy" decoding="async" onload="this.naturalWidth>0 && this.parentNode.classList.add('has-img')" onerror="this.remove()"></div>
           <div class="name">${escapeHtml(name)}</div>
           <div class="actions">
@@ -929,7 +918,7 @@ function homeHtml(tab) {
     </div>
     ${recent.length ? `<div class="recent"><h3>Recently visited</h3>${recent.map((h) =>
       `<button class="recent-item" data-shortcut="${escapeHtml(h.url)}"><img src="${faviconFor(h.url)}" alt="" onerror="this.remove()"><span class="r-main"><span class="r-title">${escapeHtml(h.title || h.url)}</span><br><span class="r-host">${escapeHtml(hostOf(h.url))}</span></span></button>`).join('')}</div>` : ''}
-    <p class="home-foot">Pages load through the Proxio-X server, so sites that block<br>direct embedding can still open here. Not every site will work.</p>
+    <p class="home-foot">Sites with strict anti-bot checks, passkeys, or DRM video may not load.</p>
   </div>`;
 }
 function wireHome(tab) {
@@ -1407,9 +1396,6 @@ function wireEvents() {
     $('#btnClearAddress').classList.toggle('hidden', !e.target.value));
   $('#addressBar').addEventListener('focus', (e) => e.target.select());
 
-  $$('#themeSeg button').forEach((b) => b.addEventListener('click', () => {
-    settings.theme = b.dataset.themeVal; saveSettings(); applySettings();
-  }));
   $('#setEngine').addEventListener('change', (e) => {
     settings.engine = e.target.value; saveSettings(); applySettings();
     toast(`Search engine: ${ENGINES[settings.engine].label}`);
@@ -1464,7 +1450,6 @@ function wireEvents() {
     applyExtensions(); renderExtensions(); syncSafetyStats();
     toast(`Extension “${name}” installed`);
   });
-  renderFeatures();
   renderBlocklist();
   syncSafetyStats();
   $('#bgSwatches').addEventListener('click', (e) => {
@@ -1569,13 +1554,6 @@ function wireEvents() {
       else { stopLoading(); closeHistory(); closePop(); closeMenu(); }
     }
   });
-}
-
-/* ── Features list (Settings → Features) ── */
-function renderFeatures() {
-  const el = $('#featureList');
-  if (!el) return;
-  el.innerHTML = FEATURES.map(([name, desc]) => `<div class="feature-item"><b>${escapeHtml(name)}</b><span>${escapeHtml(desc)}</span></div>`).join('');
 }
 
 /* ── Blocklist manager + privacy dashboard ── */
