@@ -34,6 +34,39 @@ const SHIM = `
     function dbg(e) {
       try { if (window.__proxioXDebug) console.warn('[Proxio-X shim]', e); } catch (x) {}
     }
+    /* DevTools bridge: the shell's DevTools panel sets window.__proxioXDev
+       while it is open; the shim then streams console/error/network events
+       to the parent frame. Closed panel = a boolean check, no overhead. */
+    function devEmit(kind, data) {
+      try {
+        if (!window.__proxioXDev || !window.parent || window.parent === window) return;
+        data.kind = kind;
+        data.source = 'proxio-x-devtools';
+        data.page = PAGE;
+        data.t = Date.now();
+        window.parent.postMessage(data, '*');
+      } catch (x) {}
+    }
+    function devVal(v, depth) {
+      try {
+        depth = depth || 0;
+        if (v === undefined) return 'undefined';
+        if (v === null) return 'null';
+        var t = typeof v;
+        if (t === 'string') return v;
+        if (t === 'number' || t === 'boolean') return String(v);
+        if (t === 'function') return 'ƒ ' + (v.name || 'anonymous') + '()';
+        if (v instanceof Error) return v.name + ': ' + v.message;
+        if (v instanceof Element) return '<' + String(v.tagName).toLowerCase() + (v.id ? '#' + v.id : '') + '>';
+        if (depth > 2) return Array.isArray(v) ? '[…]' : '{…}';
+        if (Array.isArray(v)) return '[' + v.slice(0, 20).map(function (x) { return devVal(x, depth + 1); }).join(', ') + ']';
+        var parts = [];
+        for (var k in v) {
+          if (Object.prototype.hasOwnProperty.call(v, k) && parts.length < 20) parts.push(k + ': ' + devVal(v[k], depth + 1));
+        }
+        return '{' + parts.join(', ') + '}';
+      } catch (x) { return '[unserializable]'; }
+    }
     var PAGE = window.__PROXIO_X_PAGE_URL__ || location.href;
     function b64url(str) {
       var b = btoa(unescape(encodeURIComponent(str)));
@@ -242,12 +275,23 @@ const SHIM = `
     if (window.fetch) {
       var origFetch = window.fetch.bind(window);
       window.fetch = function (input, init) {
+        var raw = typeof input === 'string' ? input : (input && input.url) || '';
+        var method = (init && init.method) || (input && input.method) || 'GET';
+        var t0 = Date.now();
         try {
           if (typeof input === 'string') input = prox(input);
           else if (input instanceof URL) input = prox(String(input));
           else if (input && input.url) input = new Request(prox(input.url), input);
         } catch (e) { dbg(e); }
-        return origFetch(input, init);
+        var p = origFetch(input, init);
+        try {
+          p.then(function (res) {
+            devEmit('network', { method: String(method).toUpperCase(), url: String(raw), status: res ? res.status : 0, ms: Date.now() - t0, type: (res && res.headers && res.headers.get && res.headers.get('content-type')) || '' });
+          }).catch(function (err) {
+            devEmit('network', { method: String(method).toUpperCase(), url: String(raw), status: 0, ms: Date.now() - t0, error: String((err && err.message) || err) });
+          });
+        } catch (e) { dbg(e); }
+        return p;
       };
     }
 
@@ -255,7 +299,19 @@ const SHIM = `
     if (window.XMLHttpRequest && XMLHttpRequest.prototype.open) {
       var origOpen = XMLHttpRequest.prototype.open;
       XMLHttpRequest.prototype.open = function () {
-        try { if (arguments[1]) arguments[1] = prox(String(arguments[1])); } catch (e) { dbg(e); }
+        try {
+          if (arguments[1]) {
+            var raw = String(arguments[1]);
+            var xhrMethod = String(arguments[0] || 'GET').toUpperCase();
+            arguments[1] = prox(raw);
+            if (window.__proxioXDev) {
+              var t0 = Date.now(), xhr = this;
+              this.addEventListener('loadend', function () {
+                devEmit('network', { method: xhrMethod, url: raw, status: xhr.status, ms: Date.now() - t0, type: (xhr.getResponseHeader && xhr.getResponseHeader('content-type')) || '' });
+              });
+            }
+          }
+        } catch (e) { dbg(e); }
         return origOpen.apply(this, arguments);
       };
     }
@@ -266,8 +322,16 @@ const SHIM = `
     if (window.WebSocket) {
       var OrigWS = window.WebSocket;
       window.WebSocket = function (url, protocols) {
+        var raw = String(url);
+        var t0 = Date.now();
         try { url = proxWs(url); } catch (e) { dbg(e); }
-        return protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+        var ws = protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+        try {
+          ws.addEventListener('open', function () { devEmit('network', { method: 'WS', url: raw, status: 101, ms: Date.now() - t0, type: 'websocket' }); });
+          ws.addEventListener('close', function () { devEmit('network', { method: 'WS', url: raw, status: 'closed', ms: Date.now() - t0, type: 'websocket' }); });
+          ws.addEventListener('error', function () { devEmit('network', { method: 'WS', url: raw, status: 0, ms: Date.now() - t0, error: 'connection error', type: 'websocket' }); });
+        } catch (e) { dbg(e); }
+        return ws;
       };
       try {
         window.WebSocket.prototype = OrigWS.prototype;
@@ -398,10 +462,37 @@ const SHIM = `
       };
     }
 
+    // DevTools hooks: console mirroring and error capture (emit only
+    // while the shell's DevTools panel is open). Installed early so a
+    // later shim failure can never take the panel down with it.
+    try {
+      if (window.console) {
+        ['log', 'info', 'warn', 'error', 'debug'].forEach(function (m) {
+          if (typeof window.console[m] !== 'function') return;
+          var orig = window.console[m].bind(window.console);
+          window.console[m] = function () {
+            var parts = [];
+            for (var i = 0; i < arguments.length; i++) parts.push(devVal(arguments[i], 0));
+            devEmit('console', { level: m, text: parts.join(' ') });
+            return orig.apply(null, arguments);
+          };
+        });
+      }
+    } catch (e) { dbg(e); }
+    try {
+      window.addEventListener('error', function (e) {
+        devEmit('console', { level: 'error', text: (e && e.message ? e.message : 'Error') + (e && e.filename ? ' (' + String(e.filename).split('/').pop() + (e.lineno ? ':' + e.lineno : '') + ')' : '') });
+      });
+      window.addEventListener('unhandledrejection', function (e) {
+        devEmit('console', { level: 'error', text: 'Unhandled promise rejection: ' + devVal(e && e.reason, 0) });
+      });
+    } catch (e) { dbg(e); }
+
     // Clicks / submits: bubble phase on purpose. The page's own handlers
     // run first; if one already preventDefault()ed (SPA routers, React
     // onSubmit, JS-validated forms), leave it alone. Only intercept
     // unhandled navigations so app behaviour is not hijacked.
+    try {
     document.addEventListener('click', function (e) {
       try {
         if (e.defaultPrevented) return;
@@ -418,6 +509,8 @@ const SHIM = `
         else location.href = url;
       } catch (err) { dbg(err); }
     });
+    } catch (e) { dbg(e); }
+    try {
     document.addEventListener('submit', function (e) {
       try {
         if (e.defaultPrevented) return;
@@ -451,6 +544,7 @@ const SHIM = `
         }
       } catch (err) { dbg(err); }
     });
+    } catch (e) { dbg(e); }
 
     // sendBeacon (analytics / unload pings) and EventSource (SSE).
     if (navigator.sendBeacon) {

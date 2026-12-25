@@ -281,6 +281,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 /* ── Drawers: side panels, solid and flush ── */
 #scrim{position:fixed;inset:0;z-index:38;background:rgba(0,0,0,.3);animation:fadeIn .15s var(--ease)}
 @keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes sheetUp{from{transform:translateY(24px);opacity:0}to{transform:none;opacity:1}}
 .drawer{
   position:fixed;top:0;right:0;bottom:0;width:min(400px,94vw);z-index:40;
   background:var(--pop-bg);border-left:1px solid var(--line);
@@ -407,15 +408,58 @@ dialog .row input{flex:1;width:auto;margin-top:0}
 }
 #toast.show{opacity:1;transform:translate(-50%,0)}
 
+/* ── DevTools ── */
+#devPanel{width:min(480px,94vw)}
+.devtools .drawer-body{padding:0;overflow:hidden;display:flex}
+.dev-view{flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.dev-tabs{display:flex;gap:2px;flex:1;min-width:0}
+.dev-tab{padding:6px 10px;border-radius:var(--r-pill);font-size:12.5px;color:var(--muted);font-weight:500}
+.dev-tab.on{background:var(--field);color:var(--ink)}
+.dev-log{flex:1;overflow-y:auto;font:12px ui-monospace,SFMono-Regular,Menlo,monospace;padding:8px 10px;scrollbar-width:thin}
+.dev-row{display:flex;gap:8px;padding:4px 6px;border-bottom:1px solid var(--line);word-break:break-word}
+.dev-row .dev-time{color:var(--muted);flex:none;font-size:10.5px;padding-top:1px}
+.dev-row .dev-text{white-space:pre-wrap}
+.dev-row.lv-error .dev-text{color:var(--danger)}
+.dev-row.lv-warn .dev-text{color:var(--warn)}
+.dev-row.lv-input .dev-text{color:var(--accent);font-weight:600}
+.dev-row.lv-output{background:var(--hover)}
+.dev-eval{display:flex;align-items:center;gap:8px;padding:8px 12px;border-top:1px solid var(--line);background:var(--surface)}
+.dev-prompt{color:var(--accent);font-weight:700}
+.dev-eval input{flex:1;min-width:0;border:0;outline:0;background:transparent;font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace}
+.dev-net{flex:1;overflow-y:auto;scrollbar-width:thin}
+.net-row{display:flex;gap:10px;align-items:baseline;padding:6px 10px;border-bottom:1px solid var(--line);font-size:12px}
+.net-method{flex:none;width:44px;font-weight:600;color:var(--muted);font-size:10.5px}
+.net-url{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px}
+.net-status{flex:none;font-weight:600}
+.net-status.st-ok{color:#188038}
+.net-status.st-warn{color:var(--warn)}
+.net-status.st-bad{color:var(--danger)}
+.net-ms{flex:none;color:var(--muted);font-size:11px}
+.dev-tree{flex:1;overflow:auto;padding:10px 12px;font:12px ui-monospace,SFMono-Regular,Menlo,monospace;scrollbar-width:thin}
+.dev-el summary{cursor:pointer;padding:2px 4px;border-radius:6px;list-style:none}
+.dev-el summary::-webkit-details-marker{display:none}
+.dev-el summary:hover{background:var(--hover)}
+.dev-tag{color:#9334e6}
+.dev-count{color:var(--muted);font-size:10.5px;margin-left:6px}
+.dev-snippet{color:var(--muted);margin-left:8px;max-width:280px;display:inline-block;vertical-align:bottom;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dev-kids{padding-left:16px;border-left:1px solid var(--line);margin-left:8px}
+.dev-store{flex:1;overflow-y:auto;padding:12px 16px;scrollbar-width:thin}
+.dev-h4{font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:14px 0 6px}
+.dev-h4:first-child{margin-top:0}
+.store-row{display:flex;flex-direction:column;gap:1px;padding:6px 0;border-bottom:1px solid var(--line)}
+.store-name{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:600;word-break:break-all}
+.store-value{color:var(--muted);font-size:11.5px;word-break:break-all}
+
 /* ── Mobile ── */
 html,body{overscroll-behavior:none}
 button{touch-action:manipulation}
 @media (max-width:640px){
-  .tabs{padding:4px 6px 0}
+  /* Notch/dynamic island: the tab strip sits under the safe area. */
+  .tabs{padding:calc(4px + env(safe-area-inset-top)) 6px 0}
   .tab{height:32px;min-width:64px;flex:1 1 96px;padding:0 5px 0 10px;gap:5px;font-size:11.5px;border-radius:8px 8px 0 0}
   .tab.pinned{max-width:38px}
   .newtab{width:28px;height:28px;margin-bottom:2px}
-  .top{gap:2px;padding:4px 6px 6px;padding-top:calc(4px + env(safe-area-inset-top))}
+  .top{gap:2px;padding:4px 6px 6px}
   .nav-btns,.toolbar-actions{gap:0}
   .nav-btns .icon-btn{width:30px;height:30px}
   #addressForm{padding:0 4px}
@@ -451,6 +495,11 @@ button{touch-action:manipulation}
   .reader h1{font-size:24px}
   .reader p{font-size:16px}
   dialog{width:min(92vw,360px)}
+  /* DevTools docks to the bottom like Safari's mobile inspector. */
+  .devtools{top:auto;left:0;right:0;bottom:0;width:100vw;max-height:72dvh;border-radius:14px 14px 0 0;border-left:0;border-top:1px solid var(--line);animation:sheetUp .2s var(--ease)}
+  .devtools .drawer-head{padding:8px 10px}
+  .dev-tab{padding:6px 9px;font-size:12px}
+  .dev-snippet{max-width:110px}
   /* Small phones (iPhone SE and similar): one step tighter. */
   @media (max-width:380px){
     .tab{min-width:58px;flex:1 1 80px}
