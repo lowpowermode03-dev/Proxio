@@ -7,7 +7,7 @@
   <title>Proxio-X</title>
   <link rel="icon" type="image/png" href="/logo.png">
   <link rel="apple-touch-icon" href="/logo.png">
-  <link rel="stylesheet" href="/styles.css?v=20">
+  <link rel="stylesheet" href="/styles.css?v=21">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -315,10 +315,11 @@
   <div id="devPanel" class="drawer devtools" role="dialog" aria-label="Developer tools" hidden>
     <div class="drawer-head">
       <div class="dev-tabs" role="tablist" aria-label="Developer tools panels">
-        <button class="dev-tab on" data-devtab="console" role="tab" aria-selected="true">Console</button>
-        <button class="dev-tab" data-devtab="network" role="tab" aria-selected="false">Network</button>
+        <button class="dev-tab on" data-devtab="console" role="tab" aria-selected="true">Console<span class="dev-badge" hidden></span></button>
+        <button class="dev-tab" data-devtab="network" role="tab" aria-selected="false">Network<span class="dev-badge" hidden></span></button>
         <button class="dev-tab" data-devtab="elements" role="tab" aria-selected="false">Elements</button>
         <button class="dev-tab" data-devtab="storage" role="tab" aria-selected="false">Storage</button>
+        <button class="dev-tab" data-devtab="performance" role="tab" aria-selected="false">Performance</button>
       </div>
       <div class="drawer-head-actions">
         <button class="icon-btn" id="devRefresh" title="Refresh panel" aria-label="Refresh panel"><svg class="ic"><use href="#i-reload"/></svg></button>
@@ -328,15 +329,35 @@
     </div>
     <div class="drawer-body dev-body">
       <div id="devConsole" class="dev-view">
+        <div class="dev-filters">
+          <div class="seg tiny" id="devLevelSeg" role="radiogroup" aria-label="Log level">
+            <button data-level="all" role="radio" aria-checked="true">All</button>
+            <button data-level="error" role="radio" aria-checked="false">Errors</button>
+            <button data-level="warn" role="radio" aria-checked="false">Warnings</button>
+            <button data-level="log" role="radio" aria-checked="false">Logs</button>
+          </div>
+          <input id="devConsoleFilter" type="text" placeholder="Filter" aria-label="Filter console output" autocomplete="off" spellcheck="false">
+        </div>
         <div id="devLog" class="dev-log" aria-live="polite"></div>
         <form id="devEvalForm" class="dev-eval">
           <span class="dev-prompt">›</span>
-          <input id="devEvalInput" type="text" placeholder="Evaluate JavaScript in this page…" autocomplete="off" spellcheck="false" aria-label="Evaluate JavaScript">
+          <input id="devEvalInput" type="text" placeholder="Evaluate JS — $, $$, inspect(el), copy(text) available" autocomplete="off" spellcheck="false" aria-label="Evaluate JavaScript">
         </form>
       </div>
-      <div id="devNetwork" class="dev-view" hidden><div id="devNet" class="dev-net"></div></div>
-      <div id="devElements" class="dev-view" hidden><div id="devTree" class="dev-tree"></div></div>
+      <div id="devNetwork" class="dev-view" hidden>
+        <div class="dev-filters"><input id="devNetFilter" type="text" placeholder="Filter by URL, method or status" aria-label="Filter requests" autocomplete="off" spellcheck="false"></div>
+        <div id="devNet" class="dev-net"></div>
+        <div id="devNetDetail" class="dev-net-detail" hidden></div>
+      </div>
+      <div id="devElements" class="dev-view" hidden>
+        <div class="dev-filters">
+          <input id="devElemSearch" type="text" placeholder="querySelector — e.g. #main .button" aria-label="Search elements" autocomplete="off" spellcheck="false">
+        </div>
+        <div id="devTree" class="dev-tree"></div>
+        <div id="devSel" class="dev-sel" hidden></div>
+      </div>
       <div id="devStorage" class="dev-view" hidden><div id="devStore" class="dev-store"></div></div>
+      <div id="devPerformance" class="dev-view" hidden><div id="devPerf" class="dev-perf"></div></div>
     </div>
   </div>
 
@@ -399,6 +420,6 @@
   </dialog>
 
   <div id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=20"></script>
+  <script src="/app.js?v=21"></script>
 </body>
 </html>
