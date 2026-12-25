@@ -173,10 +173,16 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .chip .x:hover{color:var(--ink);background:var(--hover2)}
 
 /* Infobars (private / game mode): full-width strips, like Chrome. */
-#privateBanner,#gameHint{display:flex;align-items:center;gap:8px;padding:8px calc(14px + env(safe-area-inset-right)) 8px calc(14px + env(safe-area-inset-left));font-size:12.5px;background:var(--pop-bg);border-bottom:1px solid var(--line);color:var(--muted)}
-#privateBanner .ic,#gameHint .ic{width:13px;height:13px;flex:none}
-#privateBanner button,#gameHint button{margin-left:auto;padding:4px 12px;border-radius:var(--r-pill);font-size:12px;font-weight:500;background:var(--field);color:var(--ink)}
-#privateBanner button:hover,#gameHint button:hover{background:var(--hover2)}
+#privateBanner,#gameHint,#captchaNotice{display:flex;align-items:center;gap:8px;padding:8px calc(14px + env(safe-area-inset-right)) 8px calc(14px + env(safe-area-inset-left));font-size:12.5px;background:var(--pop-bg);border-bottom:1px solid var(--line);color:var(--muted)}
+#privateBanner .ic,#gameHint .ic,#captchaNotice .ic{width:13px;height:13px;flex:none}
+#privateBanner button,#gameHint button,#captchaOpenDirect{margin-left:auto;padding:4px 12px;border-radius:var(--r-pill);font-size:12px;font-weight:500;background:var(--field);color:var(--ink)}
+#privateBanner button:hover,#gameHint button:hover,#captchaOpenDirect:hover{background:var(--hover2)}
+#captchaNotice{color:var(--ink)}
+#captchaNotice .ic{color:var(--warn)}
+#captchaOpenDirect{background:var(--accent);color:var(--accent-ink);margin-left:auto}
+#captchaOpenDirect:hover{filter:brightness(1.05);background:var(--accent)}
+#captchaDismiss{margin-left:0!important;padding:4px 8px!important;color:var(--muted);border-radius:50%;font-size:13px;line-height:1}
+#captchaDismiss:hover{color:var(--ink)}
 
 /* Page info + find bar */
 .page-info{position:fixed;top:88px;left:50%;transform:translateX(-50%);z-index:60;width:min(420px,calc(100vw - 32px - env(safe-area-inset-left) - env(safe-area-inset-right)));background:var(--pop-bg);border-radius:var(--r-md);padding:16px 18px;box-shadow:var(--shadow);animation:menuIn .12s var(--ease)}
@@ -533,7 +539,7 @@ button{touch-action:manipulation}
   #menu button{padding:9px 10px;font-size:13px}
   #menu kbd{display:none}
   #toast{bottom:calc(14px + env(safe-area-inset-bottom));font-size:12.5px;padding:8px 14px;left:50%;margin-left:calc(env(safe-area-inset-left) / 2 - env(safe-area-inset-right) / 2)}
-  #privateBanner,#gameHint{font-size:12px;padding:6px 11px}
+  #privateBanner,#gameHint,#captchaNotice{font-size:12px;padding:6px 11px}
   .reader-close{top:calc(10px + env(safe-area-inset-top));right:calc(12px + env(safe-area-inset-right))}
   .reader{padding:24px 18px 6vh}
   .reader h1{font-size:24px}
