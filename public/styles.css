@@ -142,9 +142,14 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .addr-clear .ic{width:12px;height:12px}
 .addr-clear:hover{background:var(--hover2);color:var(--ink)}
 
-/* Menu: single-column kebab menu, like Chrome's. */
+/* Menu: single-column kebab menu, like Chrome's. The list is taller
+   than a landscape phone, so it scrolls inside the viewport instead of
+   being cut off past the screen edge (Chrome does the same when its
+   window is short). */
 #menu{
   position:absolute;top:calc(100% + 2px);right:calc(8px + env(safe-area-inset-right));z-index:50;min-width:320px;max-width:calc(100vw - 16px);
+  max-height:calc(100dvh - 90px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
   background:var(--pop-bg);border-radius:var(--r-md);box-shadow:var(--shadow);padding:8px;
   animation:menuIn .12s var(--ease);
 }
