@@ -7,7 +7,7 @@
   <title>Proxio-X</title>
   <link rel="icon" type="image/png" href="/logo.png">
   <link rel="apple-touch-icon" href="/logo.png">
-  <link rel="stylesheet" href="/styles.css?v=24">
+  <link rel="stylesheet" href="/styles.css?v=25">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -47,6 +47,7 @@
       <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z" fill="currentColor" stroke="none"/></symbol>
       <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/></symbol>
       <symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 5 4-5 4"/><path d="M12 17h7"/><rect x="2.5" y="4" width="19" height="16" rx="3"/></symbol>
+      <symbol id="i-external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6"/></symbol>
     </defs>
   </svg>
 
@@ -97,6 +98,7 @@
         <button data-menu="zoom-out" role="menuitem"><svg class="ic"><use href="#i-search"/></svg><span>Zoom out</span><kbd>Ctrl −</kbd></button>
         <button data-menu="zoom-reset" role="menuitem"><svg class="ic"><use href="#i-search"/></svg><span>Reset zoom</span><kbd>Ctrl+0</kbd></button>
         <button data-menu="download" role="menuitem"><svg class="ic"><use href="#i-download"/></svg><span>Download page as .zip</span><kbd>Ctrl+S</kbd></button>
+        <button data-menu="open-direct" role="menuitem"><svg class="ic"><use href="#i-external"/></svg><span>Open page without proxy</span></button>
         <hr>
         <button data-menu="extensions" role="menuitem"><svg class="ic"><use href="#i-puzzle"/></svg><span>Extensions</span></button>
         <button data-menu="palette" role="menuitem"><svg class="ic"><use href="#i-cmd"/></svg><span>Command palette</span><kbd>Ctrl+K</kbd></button>
@@ -122,6 +124,13 @@
       <svg class="ic"><use href="#i-game"/></svg>
       <span>Game mode relays keys, but some games only accept input from a focused frame. Click the game if controls don’t respond.</span>
       <button id="btnGameHintOff" aria-label="Dismiss hint">✕</button>
+    </div>
+
+    <div id="captchaNotice" class="hidden" role="alert">
+      <svg class="ic"><use href="#i-shield"/></svg>
+      <span>This page has a CAPTCHA that can’t run through the proxy — its key is locked to the site’s own domain. Open the page without the proxy to solve it.</span>
+      <button id="captchaOpenDirect">Open without proxy</button>
+      <button id="captchaDismiss" aria-label="Dismiss">✕</button>
     </div>
 
     <div id="pageInfo" class="page-info" hidden role="dialog" aria-label="Page information">
@@ -420,6 +429,6 @@
   </dialog>
 
   <div id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=21"></script>
+  <script src="/app.js?v=25"></script>
 </body>
 </html>

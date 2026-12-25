@@ -143,6 +143,7 @@ const FEATURES = [
   ['Command palette', 'Ctrl+K to jump to tabs, bookmarks, history and actions'],
   ['Reader view', 'Clean article reading mode for any page'],
   ['Developer tools', 'Console, network, elements, storage and performance inspectors for proxied pages'],
+  ['CAPTCHA escape hatch', 'Detects domain-locked CAPTCHAs and opens the page without the proxy'],
   ['Background tasks', 'Server-side WebSocket & keep-alive tasks that stay online when Proxio-X is closed'],
 ];
 let settings = { ...DEFAULT_SETTINGS };
@@ -840,8 +841,46 @@ function onIframeLoad(tab) {
       detectFavicon(tab);
       renderTabs();
       scheduleSaveTabs();
+      checkCaptchaNotice(tab);
     } catch {}
   }, 60);
+}
+/* CAPTCHAs bound to the site's own domain (Google reCAPTCHA among them)
+   always fail their domain check inside the proxy: the widget reads
+   window.location, which here is the Proxio-X origin, and the site key
+   only allows the site's own domains. Detect that dead end and offer
+   the one thing that works: opening the page directly, where the
+   user's real browser and domain pass the check. */
+const CAPTCHA_URL_RE = /^https?:\/\/(?:www\.)?google\.[a-z.]+\/sorry\//i;
+function pageHasLockedCaptcha(doc) {
+  if (!doc) return false;
+  for (const f of doc.querySelectorAll('iframe')) {
+    const src = f.getAttribute('src') || '';
+    if (/recaptcha/i.test(src)) return true;
+    const m = src.match(/[?&]u=([^&#]+)/); // proxied iframe: decode the target
+    if (m) {
+      try {
+        const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (m[1].length % 4)) % 4);
+        if (/recaptcha/i.test(atob(b64))) return true;
+      } catch {}
+    }
+  }
+  return Boolean(doc.querySelector('[data-sitekey], .g-recaptcha'));
+}
+function checkCaptchaNotice(tab) {
+  const notice = $('#captchaNotice');
+  if (!notice) return;
+  const flagged = CAPTCHA_URL_RE.test(tab.url || '') || pageHasLockedCaptcha(tab.iframe?.contentDocument);
+  if (flagged && tab.captchaFlaggedFor !== tab.url) {
+    tab.captchaFlaggedFor = tab.url;
+    notice.classList.remove('hidden');
+  }
+}
+function openWithoutProxy() {
+  const tab = activeTab();
+  if (!tab?.url) { toast('No page open'); return; }
+  window.open(tab.url, '_blank', 'noopener');
+  toast('Opened the page without the proxy');
 }
 function detectFavicon(tab) {
   const fav = faviconFor(tab.url);
@@ -1304,6 +1343,8 @@ function wireEvents() {
     $('#gameHint')?.classList.add('hidden');
   });
   $('#btnGameHintOff').addEventListener('click', () => $('#gameHint')?.classList.add('hidden'));
+  $('#captchaOpenDirect').addEventListener('click', openWithoutProxy);
+  $('#captchaDismiss').addEventListener('click', () => $('#captchaNotice')?.classList.add('hidden'));
   // Always installed; no-ops unless game mode is on.
   ['keydown', 'keyup', 'keypress'].forEach((type) => document.addEventListener(type, relayKeyEvent, true));
   $('[data-close-history]').addEventListener('click', closeHistory);
@@ -1414,6 +1455,7 @@ function wireEvents() {
     if (action === 'extensions') openExtensions();
     if (action === 'background-task') openTaskDialog();
     if (action === 'tasks') openTasks();
+    if (action === 'open-direct') openWithoutProxy();
     if (action === 'devtools') openDevtools();
     if (action === 'palette') openPalette();
     if (action === 'history') openHistory();
