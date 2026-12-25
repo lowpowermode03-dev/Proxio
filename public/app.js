@@ -893,7 +893,7 @@ function homeHtml(tab) {
   }
   return `
   <div class="home">
-    <div class="home-brand"><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#111111"/><g fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"><path d="M20 20h24a6 6 0 0 1 6 6v6a10 10 0 0 1-10 10H28a8 8 0 0 1-8-8v-8a8 8 0 0 1 8-8h4"/><circle cx="44" cy="42" r="5" fill="#fff" stroke="none"/></g></svg>Proxio-X</div>
+    <div class="home-brand"><img class="brand-logo" src="/logo.png" alt="" width="32" height="32">Proxio-X</div>
     <div class="home-greet"><b>${greet}</b> · ${today}</div>
     <form class="home-search" data-home-search>
       <label class="box big">
@@ -1050,9 +1050,6 @@ function syncToolbar() {
   } else if (badge) {
     badge.classList.add('hidden');
   }
-  // Pencil FAB only on the new-tab page, like IProxy.
-  $('#penBtn').classList.toggle('hidden', !isHome);
-  $('#penBtn').setAttribute('aria-expanded', String(!$('#pop').hidden));
 }
 
 /* ── Bookmarks chips ── */
@@ -1132,12 +1129,10 @@ function closeHistory() { $('#historyPanel').hidden = true; syncScrim(); }
 function openPop() {
   closeHistory(); closeExtensions(); closeTasks();
   $('#pop').hidden = false;
-  $('#penBtn').setAttribute('aria-expanded', 'true');
   syncScrim();
 }
 function closePop() {
   $('#pop').hidden = true;
-  $('#penBtn').setAttribute('aria-expanded', 'false');
   syncScrim();
 }
 function openMenu() { $('#menu').hidden = false; $('#btnMenu').setAttribute('aria-expanded', 'true'); }
@@ -1363,7 +1358,7 @@ function wireEvents() {
   $('#btnMenu').addEventListener('click', (e) => { e.stopPropagation(); toggleMenu(); });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#menu') && !e.target.closest('#btnMenu')) closeMenu();
-    if (!e.target.closest('#pop') && !e.target.closest('#penBtn')) closePop();
+    if (!e.target.closest('#pop')) closePop();
     if (!e.target.closest('#pageInfo') && !e.target.closest('#addrIcon')) $('#pageInfo').hidden = true;
     if (!e.target.closest('[data-eng-menu]') && !e.target.closest('[data-eng-btn]')) {
       $$('[data-eng-menu]').forEach((m) => m.hidden = true);
@@ -1412,8 +1407,6 @@ function wireEvents() {
     $('#btnClearAddress').classList.toggle('hidden', !e.target.value));
   $('#addressBar').addEventListener('focus', (e) => e.target.select());
 
-  // Settings gear FAB + drawer
-  $('#penBtn').addEventListener('click', (e) => { e.stopPropagation(); $('#pop').hidden ? openPop() : closePop(); });
   $$('#themeSeg button').forEach((b) => b.addEventListener('click', () => {
     settings.theme = b.dataset.themeVal; saveSettings(); applySettings();
   }));
@@ -1969,14 +1962,22 @@ function init() {
 }
 
 /* Splash: shown on every load, then fades out (or disappears at once
-   when animations are off). Never blocks the UI for long. */
+   when animations are off). Never blocks the UI for long. The progress
+   line creeps forward while waiting and snaps to full on exit. */
 function dismissSplash() {
   const splash = $('#splash');
   if (!splash) return;
+  const bar = splash.querySelector('.splash-line span');
+  const creep = bar && settings.animations ? setInterval(() => {
+    const cur = parseFloat(bar.style.width) || 18;
+    bar.style.width = Math.min(cur + 4 + Math.random() * 8, 88) + '%';
+  }, 240) : 0;
   const hide = () => {
+    clearInterval(creep);
     if (!settings.animations) { splash.remove(); return; }
+    if (bar) bar.style.width = '100%';
     splash.classList.add('hide');
-    setTimeout(() => splash.remove(), 420);
+    setTimeout(() => splash.remove(), 520);
   };
   if (document.readyState === 'complete') hide();
   else window.addEventListener('load', hide, { once: true });
