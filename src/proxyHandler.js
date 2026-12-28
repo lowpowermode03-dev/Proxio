@@ -19,6 +19,7 @@ const { getRedisClient } = require('./redis');
 const { logError } = require('./logger');
 const { fromBase64Url, proxyUrl, contentTypeKind, rewriteBody, HtmlStreamRewriter } = require('./rewriter');
 const { isTrackerDomain, isExecutableDownload, isBlockedDomain } = require('./threats');
+const { browserLikeHttpsAgent } = require('./tls');
 
 // Protection counters, surfaced via GET /api/stats (privacy dashboard).
 const stats = { blockedTrackers: 0, blockedExecutables: 0, blockedDomains: 0 };
@@ -36,7 +37,7 @@ setInterval(() => jar.prune(), 60_000).unref?.();
 // proxying. Connections are only ever opened after DNS validation, so
 // reuse does not weaken the SSRF check.
 const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 64, keepAliveTimeout: 5000 });
-const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 64, keepAliveTimeout: 5000 });
+const httpsAgent = browserLikeHttpsAgent();
 
 const HOP_BY_HOP = new Set([
   'connection',

@@ -13,7 +13,19 @@ const { SHIM } = require('../src/shim');
 const { fromBase64Url } = require('../src/rewriter');
 
 function makeContext() {
+  // Shared raw store: Storage-like plain object so keys surface as own
+  // properties exactly like real browser localStorage.
+  const localStore = {
+    _m: {},
+    getItem(k) { return Object.prototype.hasOwnProperty.call(this._m, k) ? this._m[k] : null; },
+    setItem(k, v) { this._m[k] = String(v); },
+    removeItem(k) { delete this._m[k]; },
+    clear() { this._m = {}; },
+    key(i) { return Object.keys(this._m)[i] ?? null; },
+    get length() { return Object.keys(this._m).length; },
+  };
   const state = {
+    localStore,
     fetchCalls: [],
     wsCalls: [],
     workerCalls: [],
@@ -134,6 +146,8 @@ function makeContext() {
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
+  sandbox.localStorage = localStore;
+  localStore.setItem('proxio-x.settings', '{"blockPopups":false}');
   sandbox.__PROXIO_X_PAGE_URL__ = 'https://example.com/page';
   sandbox.__PROXIO_X_ORIGIN__ = 'https://example.com';
 
@@ -180,6 +194,36 @@ describe('shim runtime', () => {
     assert.equal(decodeProxyUrl(state.fetchCalls[0][0]), 'https://example.com/textures/atlas.png');
   });
 
+  it('partitions localStorage per target origin', () => {
+    const { sandbox, state } = makeContext();
+    // The shell wrote its own settings un-prefixed before the shim ran.
+    state.localStore.setItem('proxio-x.settings', '{"blockPopups":false}');
+    sandbox.localStorage.setItem('user', 'ada');
+    sandbox.localStorage.setItem('cfg', '1');
+    // Page keys land under the per-origin namespace in the shared store.
+    assert.equal(state.localStore.getItem('proxio-x.page:https://example.com:user'), 'ada');
+    // The page cannot see the shell's own keys (or other sites' data).
+    assert.equal(sandbox.localStorage.getItem('proxio-x.settings'), null);
+    assert.equal(sandbox.localStorage.getItem('user'), 'ada');
+    assert.equal(sandbox.localStorage.length, 2);
+    assert.equal(sandbox.localStorage.key(0), 'user');
+    // clear() removes only the page's namespace.
+    state.localStore.setItem('proxio-x.page:https://example.com:tmp', 'x');
+    sandbox.localStorage.clear();
+    assert.equal(state.localStore.getItem('proxio-x.page:https://example.com:tmp'), null);
+    assert.equal(state.localStore.getItem('proxio-x.settings'), '{"blockPopups":false}');
+    assert.equal(sandbox.localStorage.getItem('user'), null);
+  });
+
+  it('guards shell APIs from proxied page JS', async () => {
+    const { sandbox, state } = makeContext();
+    await assert.rejects(sandbox.fetch('http://proxio-x.test/api/tasks'), /shell APIs/);
+    assert.equal(state.fetchCalls.length, 0);
+    // XHR is guarded too.
+    const xhr = new sandbox.XMLHttpRequest();
+    assert.throws(() => xhr.open('GET', 'http://proxio-x.test/api/site-data'), /shell APIs/);
+  });
+
   it('rewrites location.ancestorOrigins to the target origin', () => {
     const { sandbox } = makeContext();
     const list = Object.getOwnPropertyDescriptor(sandbox.Location.prototype, 'ancestorOrigins')?.get.call();
@@ -199,8 +243,13 @@ describe('shim runtime', () => {
     // Proxio-X internal paths stay untouched.
     await sandbox.fetch('/proxy?u=abc');
     assert.equal(state.fetchCalls[1][0], '/proxy?u=abc');
-    await sandbox.fetch('http://proxio-x.test/api/health');
-    assert.equal(state.fetchCalls[2][0], 'http://proxio-x.test/api/health');
+    // The shell control plane is not callable from proxied pages:
+    // absolute shell-origin /api/* URLs are rejected by the shim guard.
+    await assert.rejects(sandbox.fetch('http://proxio-x.test/api/health'), /shell APIs/);
+    await assert.rejects(sandbox.fetch('http://proxio-x.test/api/tasks'), /shell APIs/);
+    // Site-relative /api/* paths are the site's own routes: re-rooted upstream.
+    await sandbox.fetch('/api/data');
+    assert.equal(decodeProxyUrl(state.fetchCalls[2][0]), 'https://example.com/api/data');
   });
 
   it('rewrites XHR open()', () => {

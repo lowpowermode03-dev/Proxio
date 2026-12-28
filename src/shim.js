@@ -107,7 +107,7 @@ const SHIM = `
       return !u || /^(data|blob|javascript|mailto|tel|sms|about):/i.test(u) || u.charAt(0) === '#';
     }
     function accessToken() {
-      try { return sessionStorage.getItem('proxio_x_token') || ''; } catch (e) { return ''; }
+      try { return rawSession.getItem('proxio_x_token') || ''; } catch (e) { return ''; }
     }
     // Token-less prox() results are cached: game loops re-issue the
     // same texture/script URLs thousands of times, and re-parsing +
@@ -295,6 +295,141 @@ const SHIM = `
         if (el.hasAttribute && el.hasAttribute('crossorigin')) el.removeAttribute('crossorigin');
       } catch (e) { dbg(e); }
     }
+
+    /* ── Per-origin storage partitioning ──
+       All proxied sites share the Proxio-X origin, so raw localStorage /
+       IndexedDB / CacheStorage would collide: two sites writing the same
+       key overwrite each other and every site can read every other
+       site's data. Virtualize each API behind a per-target-origin
+       namespace. The shim's own needs (popup-block settings, access
+       token) use the RAW stores captured below — the shell wrote them
+       un-prefixed and they must stay visible here but invisible to
+       pages, which only ever see the namespaced facade. */
+    var rawLocal = window.localStorage;
+    var rawSession = window.sessionStorage;
+    var PAGE_ORIGIN = (function () { try { return new URL(PAGE).origin; } catch (e) { return 'unknown'; } })();
+    var STORE_PREFIX = 'proxio-x.page:' + PAGE_ORIGIN + ':';
+    function nsStorage(backing) {
+      if (!backing) return backing;
+      var facade = {
+        getItem: function (k) { return backing.getItem(STORE_PREFIX + String(k)); },
+        setItem: function (k, v) { backing.setItem(STORE_PREFIX + String(k), String(v)); },
+        removeItem: function (k) { backing.removeItem(STORE_PREFIX + String(k)); },
+        clear: function () {
+          var kill = [];
+          for (var i = 0; i < backing.length; i++) {
+            var k = backing.key(i);
+            if (k !== null && k.indexOf(STORE_PREFIX) === 0) kill.push(k);
+          }
+          for (var j = 0; j < kill.length; j++) backing.removeItem(kill[j]);
+        },
+        key: function (i) {
+          var found = -1;
+          for (var n = 0; n < backing.length; n++) {
+            var k = backing.key(n);
+            if (k !== null && k.indexOf(STORE_PREFIX) === 0 && ++found === i) return k.slice(STORE_PREFIX.length);
+          }
+          return null;
+        },
+      };
+      Object.defineProperty(facade, 'length', { get: function () {
+        var n = 0;
+        for (var i = 0; i < backing.length; i++) {
+          var k = backing.key(i);
+          if (k !== null && k.indexOf(STORE_PREFIX) === 0) n++;
+        }
+        return n;
+      } });
+      return facade;
+    }
+    try {
+      var nsLocal = nsStorage(rawLocal);
+      var nsSession = nsStorage(rawSession);
+      Object.defineProperty(window, 'localStorage', { configurable: true, get: function () { return nsLocal; } });
+      Object.defineProperty(window, 'sessionStorage', { configurable: true, get: function () { return nsSession; } });
+    } catch (e) { dbg(e); }
+
+    // IndexedDB: prefix database names per target origin; deleteDatabase
+    // and (when present) databases() are filtered to match.
+    try {
+      if (window.indexedDB) {
+        var origOpen = window.indexedDB.open.bind(window.indexedDB);
+        var origDelete = window.indexedDB.deleteDatabase.bind(window.indexedDB);
+        var prefixDb = function (name) { return STORE_PREFIX + String(name); };
+        window.indexedDB.open = function (name) { return origOpen(prefixDb(name), arguments.length > 1 ? arguments[1] : undefined); };
+        window.indexedDB.deleteDatabase = function (name) { return origDelete(prefixDb(name)); };
+        if (typeof window.indexedDB.databases === 'function') {
+          var origDatabases = window.indexedDB.databases.bind(window.indexedDB);
+          window.indexedDB.databases = function () {
+            return origDatabases().then(function (list) {
+              return (list || []).filter(function (d) { return d && String(d.name).indexOf(STORE_PREFIX) === 0; })
+                .map(function (d) { return { name: String(d.name).slice(STORE_PREFIX.length), version: d.version }; });
+            });
+          };
+        }
+      }
+    } catch (e) { dbg(e); }
+
+    // CacheStorage (used by PWAs and some SPAs without service workers):
+    // same per-origin prefixing.
+    try {
+      if (window.caches) {
+        var c = window.caches;
+        ['open', 'has', 'delete'].forEach(function (m) {
+          if (typeof c[m] !== 'function') return;
+          var orig = c[m].bind(c);
+          c[m] = function (name) { return orig(STORE_PREFIX + String(name)); };
+        });
+        if (typeof c.keys === 'function') {
+          var origKeys = c.keys.bind(c);
+          c.keys = function () {
+            return origKeys().then(function (names) {
+              return (names || []).filter(function (n) { return String(n).indexOf(STORE_PREFIX) === 0; })
+                .map(function (n) { return String(n).slice(STORE_PREFIX.length); });
+            });
+          };
+        }
+      }
+    } catch (e) { dbg(e); }
+
+    // document.cookie: cookies live in the server-side jar, not in the
+    // browser. Without this guard, page JS could read the shell's own
+    // session cookie (proxio_x_sid) because everything is same-origin,
+    // and client-side cookie writes would leak across all proxied sites.
+    // Sites that set+read their own client cookies lose them (rare);
+    // the jar handles every server-visible cookie correctly.
+    try {
+      if (window.Document && window.Document.prototype) {
+        Object.defineProperty(window.Document.prototype, 'cookie', {
+          configurable: true,
+          get: function () { return ''; },
+          set: function () { /* swallowed: no cross-site cookie leakage */ },
+        });
+      }
+    } catch (e) { dbg(e); }
+
+    // Shell-API shield: proxied pages are same-origin with the shell, so
+    // without this a page's JS could call /api/* (task CRUD, site-data
+    // clearing, stats) with the user's session. Pages may only use the
+    // proxy endpoints; the control plane stays shell-only.
+    function isShellApi(u) {
+      try {
+        // Only ABSOLUTE URLs on the real shell origin are the control
+        // plane. Relative paths must stay proxied upstream: sites
+        // legitimately use their own /api/* routes, and prox()
+        // re-roots relative paths onto the target origin. Absolute
+        // shell-origin URLs (page JS building location.origin +
+        // '/api/…') are what would reach the user's session APIs.
+        var str = String(u);
+        if (str.indexOf('http:') !== 0 && str.indexOf('https:') !== 0) return false;
+        var abs = new URL(str);
+        return abs.origin === location.origin && (abs.pathname === '/api' || abs.pathname.indexOf('/api/') === 0);
+      } catch (e) { return false; }
+    }
+    function guardShellApi(u) {
+      if (isShellApi(u)) throw new TypeError('Proxio-X: shell APIs are not callable from proxied pages');
+      return u;
+    }
     try {
       if (window.Element && Element.prototype.setAttribute) {
         var origSetAttribute2 = Element.prototype.setAttribute;
@@ -334,6 +469,7 @@ const SHIM = `
       var origFetch = window.fetch.bind(window);
       window.fetch = function (input, init) {
         var raw = typeof input === 'string' ? input : (input && input.url) || '';
+        try { guardShellApi(raw); } catch (e) { return Promise.reject(e); }
         var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
         var t0 = Date.now();
         var id = t0.toString(36) + Math.random().toString(36).slice(2, 6);
@@ -367,6 +503,9 @@ const SHIM = `
     if (window.XMLHttpRequest && XMLHttpRequest.prototype.open) {
       var origOpen = XMLHttpRequest.prototype.open;
       XMLHttpRequest.prototype.open = function () {
+        // Shell-API guard runs OUTSIDE the try below: its TypeError must
+        // reach the page, not be swallowed by the rewrite error handler.
+        guardShellApi(arguments[1] || '');
         try {
           if (arguments[1]) {
             var raw = String(arguments[1]);
@@ -546,7 +685,7 @@ const SHIM = `
         try {
           var blocked = false;
           try {
-            var parsed = JSON.parse(localStorage.getItem('proxio-x.settings') || '{}');
+            var parsed = JSON.parse(rawLocal.getItem('proxio-x.settings') || '{}');
             blocked = parsed.blockPopups !== false && Date.now() - lastGesture > 600;
           } catch (x) {}
           if (blocked) return null;
